@@ -14,7 +14,7 @@ import java.io.File
 class VaniShareProvider : FileProvider()
 
 object FileTools {
-    private val APPS = mapOf("whatsapp" to "com.whatsapp", "telegram" to "org.telegram.messenger", "gmail" to "com.google.android.gm", "email" to "com.google.android.gm",
+    internal val APPS = mapOf("whatsapp" to "com.whatsapp", "telegram" to "org.telegram.messenger", "gmail" to "com.google.android.gm", "email" to "com.google.android.gm",
         "bluetooth" to "com.android.bluetooth", "drive" to "com.google.android.apps.docs", "instagram" to "com.instagram.android")
 
     private fun granted(c: Context) = if (Build.VERSION.SDK_INT >= 30) Environment.isExternalStorageManager()
@@ -29,8 +29,27 @@ object FileTools {
         return FileOps(root, File(root, ".VaniTrash"))
     }
 
-    private fun mime(f: File) = MimeTypeMap.getSingleton().getMimeTypeFromExtension(f.extension.lowercase()) ?: "*/*"
-    private fun uri(c: Context, f: File) = FileProvider.getUriForFile(c, c.packageName + ".share", f)
+    internal fun mime(f: File) = MimeTypeMap.getSingleton().getMimeTypeFromExtension(f.extension.lowercase()) ?: "*/*"
+    internal fun uri(c: Context, f: File) = FileProvider.getUriForFile(c, c.packageName + ".share", f)
+
+    /** Same as [ops] but never opens a settings page: null when All files access is not granted (used by background jobs). */
+    fun opsOrNull(c: Context): FileOps? {
+        if (!granted(c)) return null
+        val root = Environment.getExternalStorageDirectory()
+        return FileOps(root, File(root, ".VaniTrash"))
+    }
+
+    /** Opens Android's share screen for [files] (optionally straight into one app, for example whatsapp). The caller then picks the person and taps Send. */
+    fun shareFiles(c: Context, files: List<File>, appName: String): String {
+        val t = files.filter { it.isFile }; if (t.isEmpty()) throw StepFailure("FAILED: no file to share.")
+        val i = (if (t.size == 1) Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uri(c, t[0])).setType(mime(t[0]))
+            else Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(t.map { uri(c, it) })).setType("*/*"))
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        val pkg = APPS[appName.lowercase().trim()]
+        if (pkg != null) i.setPackage(pkg)
+        c.startActivity(if (pkg != null) i else Intent.createChooser(i, "Share").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        return "UNCONFIRMED: opened the share screen for ${t.size} file${if (t.size == 1) "" else "s"} (${t.joinToString { it.name }})${if (pkg != null) " in $appName" else ""}. Now pick the person on the screen and tap send, then check the screen."
+    }
 
     fun run(c: Context, op: String, a: (String) -> String): String = try { exec(c, op.lowercase().trim(), a) } catch (e: FileFailure) { throw StepFailure(e.message ?: "FAILED") }
 

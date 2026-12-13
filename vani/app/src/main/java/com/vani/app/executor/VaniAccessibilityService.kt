@@ -152,6 +152,13 @@ class RealNode(private val n: AccessibilityNodeInfo, private val ctx: Context? =
                 )) != 0) {
                 lastUiEventMs = System.currentTimeMillis()
             }
+            if (e.eventType == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED && e.packageName?.toString() != packageName) runCatching {
+                val src = e.source
+                if (src != null && !src.isPassword) {
+                    val t = src.text; val from = e.fromIndex; val to = e.toIndex
+                    if (t != null && from >= 0 && to > from && to <= t.length) ClipWatcher.noteSelection(t.subSequence(from, to).toString())
+                }
+            }
             runCatching { recorder?.invoke(e) }
         }
 
@@ -243,17 +250,17 @@ class RealNode(private val n: AccessibilityNodeInfo, private val ctx: Context? =
             override suspend fun tapAt(x: Int, y: Int): Boolean {
                 val (w, h) = realScreenSize()
                 val (fx, fy) = clampPt(x, y, w, h)
-                return gesture(Path().apply { moveTo(fx, fy) }, 70)
+                return gesture(Path().apply { moveTo(fx, fy) }, 45)
             }
 
             override suspend fun doubleTapAt(x: Int, y: Int): Boolean {
                 val (w, h) = realScreenSize()
                 val (fx, fy) = clampPt(x, y, w, h)
                 return withPassThrough {
-                    val s1 = GestureDescription.StrokeDescription(Path().apply { moveTo(fx, fy) }, 0, 55)
+                    val s1 = GestureDescription.StrokeDescription(Path().apply { moveTo(fx, fy) }, 0, 40)
                     if (!dispatchStrokesRaw(listOf(s1))) return@withPassThrough false
-                    delay(70)
-                    val s2 = GestureDescription.StrokeDescription(Path().apply { moveTo(fx, fy) }, 0, 55)
+                    delay(50)
+                    val s2 = GestureDescription.StrokeDescription(Path().apply { moveTo(fx, fy) }, 0, 40)
                     dispatchStrokesRaw(listOf(s2))
                 }
             }
@@ -261,7 +268,7 @@ class RealNode(private val n: AccessibilityNodeInfo, private val ctx: Context? =
             override suspend fun longPressAt(x: Int, y: Int): Boolean {
                 val (w, h) = realScreenSize()
                 val (fx, fy) = clampPt(x, y, w, h)
-                return gesture(Path().apply { moveTo(fx, fy) }, 700)
+                return gesture(Path().apply { moveTo(fx, fy) }, 550)
             }
 
             override suspend fun holdAt(x: Int, y: Int, durationMs: Long): Boolean {
@@ -277,10 +284,10 @@ class RealNode(private val n: AccessibilityNodeInfo, private val ctx: Context? =
                 val b = if (gentle) .65f else .76f
                 val hL = if (gentle) .22f else .18f; val hR = if (gentle) .78f else .82f
                 return when (direction) {
-                    "up" -> swipeBy(w / 2, (h * b).toInt(), w / 2, (h * aUp).toInt(), 340)
-                    "down" -> swipeBy(w / 2, (h * aDown).toInt(), w / 2, (h * b).toInt(), 340)
-                    "left" -> swipeBy((w * hR).toInt(), h / 2, (w * hL).toInt(), h / 2, 340)
-                    else -> swipeBy((w * hL).toInt(), h / 2, (w * hR).toInt(), h / 2, 340)
+                    "up" -> swipeBy(w / 2, (h * b).toInt(), w / 2, (h * aUp).toInt(), 300)
+                    "down" -> swipeBy(w / 2, (h * aDown).toInt(), w / 2, (h * b).toInt(), 300)
+                    "left" -> swipeBy((w * hR).toInt(), h / 2, (w * hL).toInt(), h / 2, 300)
+                    else -> swipeBy((w * hL).toInt(), h / 2, (w * hR).toInt(), h / 2, 300)
                 }
             }
 
@@ -323,7 +330,7 @@ class RealNode(private val n: AccessibilityNodeInfo, private val ctx: Context? =
                     return gesture(p, moveDur)
                 }
                 val ov = runCatching { VaniApp.get(this@VaniAccessibilityService).overlay }.getOrNull()
-                if (ov?.setGesturePassThrough(true) == true) delay(45)
+                if (ov?.setGesturePassThrough(true) == true) delay(35)
                 return try {
                     val sx = pts.first().first; val sy = pts.first().second
                     val ex = pts.last().first; val ey = pts.last().second
@@ -429,7 +436,7 @@ class RealNode(private val n: AccessibilityNodeInfo, private val ctx: Context? =
         }
         override suspend fun pause(ms: Long) = delay(ms)
         override val turbo: Boolean get() = VaniApp.get(this@VaniAccessibilityService).latestPrefs.turboSteps
-        override suspend fun settle(ms: Long) = if (turbo) delay((ms / 5).coerceAtLeast(20)) else delay(ms)
+        override suspend fun settle(ms: Long) = if (turbo) delay((ms / 5).coerceAtLeast(20)) else delay((ms * 7 / 10).coerceAtLeast(20))
 
         override suspend fun submit(): Boolean {
             val root = rootInActiveWindow ?: return tapKeyboardAction()
@@ -521,7 +528,7 @@ class RealNode(private val n: AccessibilityNodeInfo, private val ctx: Context? =
 
         private suspend fun withPassThrough(block: suspend () -> Boolean): Boolean {
             val ov = runCatching { VaniApp.get(this).overlay }.getOrNull()
-            if (ov?.setGesturePassThrough(true) == true) delay(45)
+            if (ov?.setGesturePassThrough(true) == true) delay(35)
             return try { block() } finally { ov?.setGesturePassThrough(false) }
         }
 

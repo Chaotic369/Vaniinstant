@@ -55,7 +55,7 @@ class LocalLive(private val app: VaniApp, private val live: LiveSession) {
             "battery", "time", "date", "mute", "unmute", "silent", "vibrate",
             "back", "home", "recents", "screenshot", "camera", "calculator",
         )
-        private val LONG_NOTES = setOf("read_sms", "read_notifications", "read_calendar", "call_log")
+        private val LONG_NOTES = setOf("read_sms", "read_notifications", "read_calendar", "call_log", "file_search", "clipboard_history", "app_control", "call_stats", "smart_cleanup", "contact_notes", "contact_groups")
         private val SCREEN_HINT_RX = Regex(
             "\\b(screen|this|here|tap|click|press|scroll|swipe|type|write|reply|send|button|read|what is on|whats on)\\b",
             RegexOption.IGNORE_CASE,

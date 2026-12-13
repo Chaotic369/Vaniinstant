@@ -37,16 +37,16 @@ data class LaneProfile(
     companion object {
         val SLOW = LaneProfile(
             fast = false,
-            pollMs = 100L,
-            settleQuietMs = 300L,
-            settleStableMs = 300L,
-            settleMaxMs = 900L,
+            pollMs = 60L,
+            settleQuietMs = 180L,
+            settleStableMs = 180L,
+            settleMaxMs = 800L,
             stepTimeoutMs = 5000L,
             retries = 1,
             webNoEffectMs = 700L,
-            postCheckPollMs = 150L,
+            postCheckPollMs = 80L,
             postCheckTimeoutMs = 2500L,
-            thumbPollMs = 400L,
+            thumbPollMs = 250L,
             pauseCapMs = Long.MAX_VALUE,
             cheapVerify = false,
             allowOcr = true,
@@ -54,16 +54,16 @@ data class LaneProfile(
 
         val FAST = LaneProfile(
             fast = true,
-            pollMs = 50L,
-            settleQuietMs = 120L,
-            settleStableMs = 100L,
-            settleMaxMs = 450L,
+            pollMs = 30L,
+            settleQuietMs = 80L,
+            settleStableMs = 70L,
+            settleMaxMs = 400L,
             stepTimeoutMs = 1500L,
             retries = 0,
             webNoEffectMs = 600L,
-            postCheckPollMs = 50L,
+            postCheckPollMs = 30L,
             postCheckTimeoutMs = 1500L,
-            thumbPollMs = 150L,
+            thumbPollMs = 100L,
             pauseCapMs = 80L,
             cheapVerify = true,
             allowOcr = false,
@@ -438,9 +438,9 @@ class StepExecutor(
     }
 
     /** F16: UI-event-quiet window. Continue once no UI event has arrived for this long (and the tree is stable). */
-    private val quietMs: Long = 120
+    private val quietMs: Long = 90
     /** F19: active poll step, quiet window and stable window driven by [laneProfile] when present. */
-    private val effectivePollMs: Long get() = laneProfile?.pollMs ?: minOf(pollMs, 50L)
+    private val effectivePollMs: Long get() = laneProfile?.pollMs ?: minOf(pollMs, 35L)
     private val effectiveQuietMs: Long get() = laneProfile?.settleQuietMs ?: quietMs
     private val effectiveSettleStableMs: Long get() = laneProfile?.settleStableMs ?: settleStableMs
     /** F16: set when the last settleWait had to extend its allowance for a loader, so it can be reported. */
@@ -1064,6 +1064,35 @@ class StepExecutor(
      * safe-margin finger swipe (fixing WebViews, Chrome, Compose, Flutter, maps and custom lists where ACTION_SCROLL fails).
      */
     private suspend fun scrollOnce(dir: String, amount: Float?, fast: Boolean, container: com.vani.app.data.Target? = null): Boolean {
+        val root0 = driver.root(); val t0 = textSet(root0)
+        val moved = scrollOnceRaw(dir, amount, fast, container)
+        if (!moved || root0 == null) return moved
+        if (!fast) scrollSettle()   // the list is still gliding when the first change shows: taps and reads must wait until it has stopped
+        // A clock, an ad rotator or a loader changes the tree without scrolling anything: nearly the same visible texts = the end of the list.
+        return amount != null || !sameContent(t0, textSet(driver.root()))
+    }
+
+    private fun textSet(root: UiNode?): Set<String> =
+        root?.walk()?.filter { it.visible }?.mapNotNull { (it.text ?: it.contentDesc)?.trim()?.lowercase()?.takeIf { s -> s.length in 2..80 } }?.take(300)?.toSet() ?: emptySet()
+
+    private fun sameContent(a: Set<String>, b: Set<String>): Boolean {
+        if (a.size < 4 || b.size < 4) return false   // too little text to tell (maps, canvases, video): trust the signature
+        val inter = a.count { it in b }
+        return inter.toDouble() / (a.size + b.size - inter) >= 0.9
+    }
+
+    /** Waits until two reads 60 ms apart agree, so the scroll animation has really ended (max [maxMs]). Uses real pauses, never the turbo shortcut. */
+    private suspend fun scrollSettle(maxMs: Long = 700) {
+        var prev = driver.root()?.signature(); var waited = 0L; var calm = 0
+        while (waited < maxMs) {
+            currentCoroutineContext().ensureActive()
+            driver.pause(60); waited += 60
+            val cur = driver.root()?.signature()
+            if (cur == prev) { if (++calm >= 2) return } else { calm = 0; prev = cur }
+        }
+    }
+
+    private suspend fun scrollOnceRaw(dir: String, amount: Float?, fast: Boolean, container: com.vani.app.data.Target? = null): Boolean {
         val root = driver.root()
         val (w, h) = driver.screenSize()
         val pkg = (driver.currentPackage() ?: "").lowercase()
@@ -1142,6 +1171,9 @@ class StepExecutor(
             else -> {
                 val moved = scrollOnce(dir, step.amount, step.mode.equals("fast", true), container)
                 val fwd = dir == "down" || dir == "right"
+                val streak = ScrollGuard.note(dir, moved, System.currentTimeMillis())
+                if (moved && streak >= 8) return "Scrolled $dir, but that is $streak scrolls in a row. If what you need is not visible yet, STOP scrolling and tell the user, or search for it instead."
+                if (!moved && streak >= 2) return "End of the list: nothing new appeared after $streak scroll attempts $dir. Do NOT call scroll $dir again; tell the user it is the end, or scroll the other way."
                 return if (moved) "Scrolled $dir" else "Already at the ${if (fwd) "end" else "start"}; nothing more to scroll $dir"
             }
         }
@@ -1385,11 +1417,15 @@ class StepExecutor(
         var waited = 0L
         while (true) {
             currentCoroutineContext().ensureActive()
+            val ev0 = driver.lastUiEventMs()
             val r = check()
             if (r != null && r != false) return r
             if (waited >= timeoutMs) return null
+            // Wake as soon as the screen reports a change (min 20 ms apart), so a tap lands the moment its result has loaded.
             val st = effectivePollMs
-            driver.pause(st); waited += st
+            var slept = 0L
+            while (slept < st) { driver.pause(10); slept += 10; if (slept >= 20L && ev0 > 0L && driver.lastUiEventMs() != ev0) break }
+            waited += slept
         }
     }
 }

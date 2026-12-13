@@ -396,6 +396,7 @@ object StreamControls {
         "read_sms", "read_notifications", "read_calendar", "call_log", "add_event", "remind_me", "dnd_for",
         // searches and links are the grammar's own "search / play X" step: the shared matcher would run them on half a query
         "web_search", "open_url",
+        "smart_cleanup", "photos", "file_search", "organizer", "contact_groups", "contact_notes", "clipboard_history", "app_control", "call_stats", "block_number", "delete_texts",
     )
     /** Controls whose reply is the answer itself: the normal path speaks it. */
     private val ANSWERS = setOf("battery", "time", "date", "storage", "current_app", "wifi_state", "bluetooth_state", "say")

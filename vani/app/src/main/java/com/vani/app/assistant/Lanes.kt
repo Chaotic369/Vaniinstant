@@ -245,7 +245,7 @@ class LaneEngine(
     private fun laneDriver(d: ScreenDriver, profile: LaneProfile): ScreenDriver = object : ScreenDriver by d {
         override val turbo: Boolean get() = false
         override suspend fun settle(ms: Long) {
-            val capped = if (profile.fast) minOf(ms, profile.pauseCapMs) else ms
+            val capped = if (profile.fast) minOf(ms, profile.pauseCapMs) else ms * 7 / 10
             if (capped > 0L) d.pause(capped)
         }
     }

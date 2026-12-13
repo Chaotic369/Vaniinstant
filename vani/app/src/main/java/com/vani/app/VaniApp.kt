@@ -42,6 +42,8 @@ class VaniApp : Application() {
                 }
         CoroutineScope(SupervisorJob() + Dispatchers.Default).launch { com.vani.app.assistant.Understand.warmUp() }   // Hindi / Hinglish vocabulary + regexes, started first so no spoken command waits for it
         controller.onStatus = { overlay.showPill(it) }
+        runCatching { com.vani.app.executor.ClipWatcher.start(this) }                 // clipboard history (item 7)
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch { runCatching { com.vani.app.executor.OrganizerWatcher.refresh(this@VaniApp) } }   // auto-organizer rules (item 10)
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             runCatching { repo.installedApps() }                                       // app list
             runCatching { repo.warm() }                                                // saved actions, shortcuts, phone contacts
