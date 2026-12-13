@@ -1,0 +1,39 @@
+name: Unpack project zip
+
+on:
+  push:
+    branches: [main]
+    paths: ['*.zip']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  unpack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unzip, commit and start the build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ZIP=$(find . -maxdepth 1 -name '*.zip' | head -n 1)
+          [ -n "$ZIP" ] || { echo "::error::No zip in repo root"; exit 1; }
+          OUT="$RUNNER_TEMP/unpacked"
+          unzip -q "$ZIP" -d "$OUT"
+          MANIFEST=$(find "$OUT" -path '*/vani/app/src/main/AndroidManifest.xml' | head -n 1)
+          [ -n "$MANIFEST" ] || { echo "::error::This zip has no vani/app/src/main/AndroidManifest.xml"; exit 1; }
+          SRC=${MANIFEST%/vani/app/src/main/AndroidManifest.xml}
+          # .github is skipped: the Actions token is not allowed to change workflow files
+          find "$SRC" -type d -name .github -prune -exec rm -rf {} +
+          cp -a "$SRC"/. ./
+          rm "$ZIP"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A -f
+          git commit -m "Unpack project zip"
+          git push
+          gh workflow run build-apk.yml --ref "$GITHUB_REF_NAME"
