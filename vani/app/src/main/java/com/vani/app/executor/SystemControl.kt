@@ -31,6 +31,7 @@ import kotlinx.coroutines.delay
  */
 object SystemControl {
     @Volatile private var torchOn = false
+    @Volatile private var lastToggleAt = 0L
     @Volatile private var torchId: String? = null
     fun warmTorch(ctx: Context) {
         if (torchId != null) return
@@ -139,28 +140,47 @@ object SystemControl {
             "media" -> {
                 val am = ctx.getSystemService(AudioManager::class.java)
                 fun key(code: Int) { am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code)); am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code)) }
+                // Exact control of the player's own session (needs Notification access); null when unavailable.
+                fun session(): android.media.session.MediaController? = runCatching {
+                    ctx.getSystemService(android.media.session.MediaSessionManager::class.java)
+                        .getActiveSessions(android.content.ComponentName(ctx, NotificationCleaner::class.java))
+                        .let { l -> l.firstOrNull { it.playbackState?.state == android.media.session.PlaybackState.STATE_PLAYING } ?: l.firstOrNull() }
+                }.getOrNull()
+                // Waits until audio really is (or is not) playing; players take 100-1500 ms to react.
+                suspend fun settle(active: Boolean, ms: Long): Boolean { var t = 0L; while (t < ms) { if (am.isMusicActive == active) return true; delay(100); t += 100 }; return am.isMusicActive == active }
+                suspend fun doPause(): String {
+                    if (!am.isMusicActive) return "Nothing is playing right now."
+                    runCatching { session()?.transportControls?.pause() }
+                    if (settle(false, 600)) return "Paused: nothing is playing now."
+                    key(KeyEvent.KEYCODE_MEDIA_PAUSE)
+                    if (settle(false, 600)) return "Paused: nothing is playing now."
+                    runCatching { session()?.transportControls?.stop() }; key(KeyEvent.KEYCODE_MEDIA_STOP)
+                    if (settle(false, 600)) return "Paused: nothing is playing now."
+                    takeAudioFocus(am)
+                    if (settle(false, 600)) return "Paused: nothing is playing now."
+                    return "Sent pause, stop and an audio-focus grab, but audio is STILL playing. Do not say it stopped: open the player (or pull down the media notification), read the screen and tap its pause button."
+                }
+                suspend fun doPlay(): String {
+                    if (am.isMusicActive) return "Already playing."
+                    runCatching { session()?.transportControls?.play() } .onFailure { key(KeyEvent.KEYCODE_MEDIA_PLAY) }
+                    if (session() == null) key(KeyEvent.KEYCODE_MEDIA_PLAY)
+                    // Never send PLAY_PAUSE before the player had time to start: that toggled it straight back to paused.
+                    if (settle(true, 1500)) return "Playing now."
+                    key(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+                    return if (settle(true, 1200)) "Playing now." else "Sent play but nothing is playing: no player app has a session. Open the music app and tap play."
+                }
+                val now = System.currentTimeMillis()
                 when (v.lowercase()) {
-                    "pause", "stop" -> {
-                        if (!am.isMusicActive) "Nothing is playing right now."
-                        else {
-                            // Players ignore different keys; escalate until the audio really stops, then say what happened.
-                            key(KeyEvent.KEYCODE_MEDIA_PAUSE); delay(350)
-                            if (am.isMusicActive) { key(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE); delay(350) }
-                            if (am.isMusicActive) { key(KeyEvent.KEYCODE_MEDIA_STOP); delay(350) }
-                            if (am.isMusicActive) { takeAudioFocus(am); delay(400) }
-                            if (am.isMusicActive) "Sent pause, play/pause, stop and an audio-focus grab, but audio is STILL playing. Do not say it stopped: open the player (or pull down the media notification), read the screen and tap its pause button."
-                            else "Paused: nothing is playing now."
-                        }
+                    "pause", "stop" -> doPause()
+                    "play", "resume" -> doPlay()
+                    "play_pause", "toggle" -> {
+                        // A second toggle within 1.2 s is the model repeating itself; it would undo the first.
+                        if (now - lastToggleAt < 1200L) "Already handled; audio is ${if (am.isMusicActive) "playing" else "not playing"}."
+                        else { lastToggleAt = now; if (am.isMusicActive) doPause() else doPlay() }
                     }
-                    "play", "resume" -> {
-                        key(KeyEvent.KEYCODE_MEDIA_PLAY); delay(400)
-                        if (!am.isMusicActive) { key(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE); delay(400) }
-                        if (am.isMusicActive) "Playing now." else "Sent play but nothing is playing: no player app has a session. Open the music app and tap play."
-                    }
-                    "play_pause", "toggle" -> { key(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE); delay(400); "Toggled; audio is now ${if (am.isMusicActive) "playing" else "not playing"}." }
-                    "next" -> { key(KeyEvent.KEYCODE_MEDIA_NEXT); "Skipped to the next track." }
-                    "previous", "prev" -> { key(KeyEvent.KEYCODE_MEDIA_PREVIOUS); "Went to the previous track." }
-                    else -> throw StepFailure("media needs pause, play, play_pause, next, previous or stop")
+                    "next" -> { runCatching { session()?.transportControls?.skipToNext() }.onFailure { key(KeyEvent.KEYCODE_MEDIA_NEXT) }; if (session() == null) key(KeyEvent.KEYCODE_MEDIA_NEXT); "Skipped to the next track." }
+                    "previous", "prev" -> { runCatching { session()?.transportControls?.skipToPrevious() }.onFailure { key(KeyEvent.KEYCODE_MEDIA_PREVIOUS) }; if (session() == null) key(KeyEvent.KEYCODE_MEDIA_PREVIOUS); "Went to the previous track." }
+                    else -> throw StepFailure("media needs play, pause, stop, next or previous")
                 }
             }
             "flashlight", "torch" -> {

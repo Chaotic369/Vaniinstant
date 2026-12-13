@@ -137,7 +137,7 @@ ACT: launch_app, vani_timer (ALWAYS use vani_timer for timer, countdown, stopwat
 PHONE: global_action (home, back, recents, notifications, quick_settings, power_dialog, lock_screen = screen off, screenshot), system_action (brightness, volume, mute, media, flashlight, dnd, rotation, screen_timeout, wake_screen, timer, alarm, wifi, bluetooth, airplane, nfc, location, setting_put/get), open_settings (any settings page), device_state.
 FAST CONTROLS (always use the direct tool, one call, never tap through Settings screens when a control exists; afterwards say the result in one short sentence). These tools return NO screen, only a verified result text: call the tool FIRST, wait for its result, then repeat that result truthfully. Never say it is done before the result arrives. If the result says still playing, failed, refused or not confirmed, say exactly that and try the next way yourself (for music that will not stop: open the player or the media notification, read_screen, tap its pause button):
 - flashlight / torch: system_action flashlight on|off|toggle. "torch chalu / band karo" too.
-- volume: system_action volume with "up", "down", "max", "min", a level "7", a percent "50%", or a stream prefix "music:50%", "ring:up", "alarm:30%", "notification:min", "call:5". "volume badhao/kam karo", "awaaz" = volume. mute: system_action mute on|off. media keys: system_action media play_pause|next|previous|stop.
+- volume: system_action volume with "up", "down", "max", "min", a level "7", a percent "50%", or a stream prefix "music:50%", "ring:up", "alarm:30%", "notification:min", "call:5". "volume badhao/kam karo", "awaaz" = volume. mute: system_action mute on|off. media keys: system_action media play|pause|stop|next|previous (never play_pause: a toggle flips back when repeated). After a media key stay completely silent.
 - notifications: "clear / hata do all notifications" = system_action clear_notifications (never tap the shade).
 - ringer: system_action ringer normal|vibrate|silent. do not disturb: system_action dnd on|off.
 - theme / accent colour of the Vani app and its overlay: set_theme_color with an English colour name (purple, blue, cyan, teal, green, gold, yellow, orange, red, pink, violet, indigo, sky, lime, magenta) or a hex code like #22D3EE; "default" restores purple. If the user does not say which colour, ask which colour they want and wait for the answer; never choose a colour yourself. It returns a verified result text and no screen.
@@ -191,7 +191,7 @@ RIGHT PLACE FIRST: before typing or sending in any chat, the title on the attach
 DONE MEANS VERIFIED: say a task is done only when the last tool result had ok=true and does not say NOT confirmed, and the attached screen (or the control tool's result text) shows the effect. Otherwise say plainly what you could not confirm and try another way; never say done, ho gaya or kar diya on a guess.
 When you finish a task, say so in one short sentence. If the user says stop or goodbye, call end_session."""
         /** Tools whose result is self-contained: no screen is read or sent after them (saves 0.5 - 2 s per command). */
-        private val CONTROL_ONLY = setOf("system_action", "call", "send_sms", "read_sms", "read_notifications", "read_calendar", "add_event", "remind_me", "dnd_for", "call_log", "redial", "call_back", "answer_call", "end_call", "speaker", "set_ask_before_send", "set_auto_pin_pay", "remember_rule", "forget_rule", "list_rules", "save_password", "set_theme_color", "rename_skill", "save_skill", "task_start", "end_session", "switch_mode", "vani_settings", "device_state", "vani_timer", "vani_todo", "window_manage", "list_skills", "forget_skill", "check_downloads")
+        private val CONTROL_ONLY = setOf("system_action", "call", "send_sms", "read_sms", "read_notifications", "read_calendar", "add_event", "remind_me", "dnd_for", "call_log", "redial", "call_back", "answer_call", "end_call", "speaker", "set_ask_before_send", "set_auto_pin_pay", "remember_rule", "forget_rule", "list_rules", "contacts", "files", "save_password", "set_theme_color", "rename_skill", "save_skill", "task_start", "end_session", "switch_mode", "vani_settings", "device_state", "vani_timer", "vani_todo", "window_manage", "list_skills", "forget_skill", "check_downloads")
         /** Tools after which the executor has already waited for the screen to settle, so one read is enough. */
         private val SETTLED = setOf("tap_node", "tap_element", "tap_coordinates", "double_tap", "type_text", "select_text", "clipboard", "press_key", "hold_element", "scroll", "pinch", "drag", "drag_node", "draw", "wait_until", "global_action", "launch_app", "window_manage")
         /** Tools that open a web page or search and need a short extra settle window before reading results. */
@@ -367,6 +367,9 @@ When you finish a task, say so in one short sentence. If the user says stop or g
     private fun suppressing() = System.currentTimeMillis() < suppressUntil
     /** Set when a user rule says to stay silent after media: the rest of this turn is neither played nor shown. */
     @Volatile private var muteTurn = false
+    private fun isMediaControl(name: String, a: JsonObject): Boolean =
+        name == "system_action" && ((a["action"] as? JsonPrimitive)?.contentOrNull ?: (a["key"] as? JsonPrimitive)?.contentOrNull).orEmpty().lowercase() == "media"
+
     private fun startsMedia(name: String, a: JsonObject): Boolean {
         fun v(k: String) = (a[k] as? JsonPrimitive)?.contentOrNull.orEmpty().lowercase()
         return when (name) {
@@ -944,6 +947,15 @@ When you finish a task, say so in one short sentence. If the user says stop or g
                 "query" to "Part of the app name", required = listOf("query")),
             decl("telegram_message", "Opens the Telegram chat with a saved person and, when text is given, types it and taps Send. Use it at once when the user asks to message someone on Telegram. Pass the saved name, never a number.",
                 "contact" to "Saved name of the person", "text" to "The exact message to send (optional)", required = listOf("contact")),
+            decl("contacts", "Controls the PHONE's own contacts directly. op: find (show details), add, edit (change one field), add_number, remove_number, delete (can be undone), undo (restore the last deleted), favorite, duplicates, merge (join duplicates), list, open. Call it at once, no confirmation, when the user asks to add, change, rename or delete a contact; then report the VERIFIED result.",
+                "op" to "find|add|edit|add_number|remove_number|delete|undo|favorite|duplicates|merge|list|open", "name" to "The contact's name as the user said it, or a number, to find an existing contact",
+                "number" to "Phone number (add, add_number, remove_number)", "email" to "Email (add)", "company" to "Company (add)", "note" to "Note (add)",
+                "field" to "For edit: name, number, email, company, note or nickname", "value" to "For edit: the new value. For add_number/remove_number: the number. For favorite: on or off", "label" to "For add_number: mobile, home or work", required = listOf("op")),
+            decl("files", "Phone file manager and file manipulation, done by the phone itself with no screen taps. op: list, info, storage (space used and free), biggest, recent, find, read, mkdir, create (new text file), write, append, rename, copy, move, delete (goes to a trash, can be restored), trash, restore, empty_trash, undo (undo the last change), zip, unzip, duplicates, delete_duplicates, open, share. path may be a folder name like Downloads, DCIM, Camera, Documents, a file name, or a full path. For many files use pattern (like *.apk), older_days or min_mb instead of one path. If the result says CONFIRM, tell the user and call again with confirmed=true only after they say yes.",
+                "op" to "list|info|storage|biggest|recent|find|read|mkdir|create|write|append|rename|copy|move|delete|trash|restore|empty_trash|undo|zip|unzip|duplicates|delete_duplicates|open|share",
+                "path" to "File or folder: a place (Downloads, Camera, Documents), a name, or a full path", "to" to "Destination folder for copy, move, unzip", "name" to "New name (rename, mkdir, create, zip) or name to restore",
+                "text" to "Text for create, write, append", "pattern" to "Wildcard such as *.pdf or part of a name, to act on many files", "older_days" to "Only files older than this many days", "min_mb" to "Only files at least this many MB",
+                "sort" to "For list: name, date or size", "app" to "For share: whatsapp, telegram, gmail, drive, bluetooth; empty shows all apps", "confirmed" to "true only after the user said yes to a CONFIRM question", required = listOf("op")),
             decl("forget_contact", "Deletes a saved person from Vani's contact book.",
                 "name" to "Saved name of the person", required = listOf("name")),
             decl("forget_app_name", "Deletes a saved app name so it no longer points at one specific app.",
@@ -1016,7 +1028,7 @@ When you finish a task, say so in one short sentence. If the user says stop or g
         micJob = scope.launch(Dispatchers.IO) {
             val rate = 16000
             val minBuf = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-            val rec = AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuf, 8192))
+            val rec = AudioRecord(if (runCatching { (app.getSystemService(android.content.Context.AUDIO_SERVICE) as android.media.AudioManager).isMusicActive }.getOrDefault(false)) MediaRecorder.AudioSource.MIC else MediaRecorder.AudioSource.VOICE_COMMUNICATION, rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuf, 8192))
             if (rec.state != AudioRecord.STATE_INITIALIZED) {
                 rec.release(); withContext(Dispatchers.Main) { finish("Could not open the microphone.") }; return@launch
             }
@@ -1735,7 +1747,10 @@ When you finish a task, say so in one short sentence. If the user says stop or g
                         if (runCatching { Json.parseToJsonElement(steps) as JsonArray }.isFailure) throw StepFailure("steps must be a JSON array of {tool, args}.")
                         app.settings.addUserRule("WHEN $phrase => $steps")
                     }
-                    s("never").trim().takeIf { it.length > 2 }?.let { app.settings.addUserRule("NEVER $it") }
+                    s("never").trim().takeIf { it.length > 2 }?.let {
+                        if (!RuleGuard.neverOk(it)) throw StepFailure("\"NEVER $it\" would block basic controls like stop/play/media, so I did not save it. Tell the user, and save a rule about speaking instead if that is what they meant.")
+                        app.settings.addUserRule("NEVER $it")
+                    }
                     if (Regex("(?i)\\b(pin|mpin|pay|payment)\\b").containsMatchIn(rule) &&
                         Regex("(?i)don.?t ask|never ask|myself|auto|always enter|without asking").containsMatchIn(rule)) {
                         app.settings.setAutoPinPay(true)
@@ -1744,7 +1759,12 @@ When you finish a task, say so in one short sentence. If the user says stop or g
                     "VERIFIED: remembered permanently: \"$rule\"."
                 }
                 "forget_rule" -> {
-                    val q = s("rule").trim()
+                    var q = s("rule").trim()
+                    // Wiping everything needs the user to have said so; otherwise the model must name one rule.
+                    if (q.equals("all", true) || q.equals("everything", true)) {
+                        val said = (recentUserText + " " + lastUserText).lowercase()
+                        if (!Regex("\\b(all|everything)\\b|सब|सारे|सभी|sab |saare").containsMatchIn(said)) throw StepFailure("The user did not ask to forget all rules. Name the one rule to forget, or ask which one.")
+                    }
                     val removed = app.settings.removeUserRule(q) ?: throw StepFailure("I have no remembered rule matching \"$q\".")
                     desc = "Forget rule"
                     "VERIFIED: forgot \"$removed\"."
@@ -1785,6 +1805,14 @@ When you finish a task, say so in one short sentence. If the user says stop or g
                     app.settings.setAccent(hex)
                     app.overlay.refreshAccent(hex)
                     "Theme colour changed to $hex. The app and the overlay are updated."
+                }
+                "contacts" -> {
+                    desc = "Contacts " + s("op")
+                    ContactOps.run(app, s("op")) { k -> s(k) }
+                }
+                "files" -> {
+                    desc = "Files " + s("op")
+                    withContext(Dispatchers.IO) { FileTools.run(app, s("op")) { k -> s(k) } }
                 }
                 "save_contact" -> {
                     val nm = s("name").trim().ifBlank { throw StepFailure("Whose number is it?") }
@@ -2065,6 +2093,9 @@ When you finish a task, say so in one short sentence. If the user says stop or g
             if (!blocked) askedAt = System.currentTimeMillis()
             if (RuleGuard.silentAfterMedia(app.settings.userRulesCache) &&
                 ran.indices.any { results[it].third.ok && startsMedia(ran[it].first, ran[it].second) }) { muteTurn = true; clearPlayback() }
+            // Play/pause/stop/next/previous are silent by default (a beep, no talking) unless a rule says "speak".
+            if (ran.isNotEmpty() && ran.indices.all { results[it].third.ok && isMediaControl(ran[it].first, ran[it].second) } &&
+                !RuleGuard.wantsMediaSpeech(app.settings.userRulesCache)) { muteTurn = true; clearPlayback(); ack() }
             if (ran.indices.any { results[it].third.ok && RuleGuard.quietFor(app.settings.userRulesCache, "${ran[it].first} ${ran[it].second}") }) { muteTurn = true; clearPlayback() }
             app.overlay.setLiveMode(OverlayManager.ORB_LISTENING)
             val screen = if (blocked) "screen_changed=unknown\n(ignored: not addressed to Vani)" else try { withContext(Dispatchers.Default) { screenForCalls(ran, forceShot = results.any { !it.third.ok }) } } catch (e: CancellationException) { throw e } catch (e: Throwable) { "screen_changed=unknown\n(the screen could not be read here)" }
@@ -2273,6 +2304,17 @@ When you finish a task, say so in one short sentence. If the user says stop or g
     private suspend fun tryInstant(text: String): Boolean {
         if (!active.value || fastDone || text.isBlank()) return false
         val said = if (app.latestPrefs.vaniFirst && !BlackoutOverlay.black) (VaniGate.strip(text) ?: return false) else text
+        MediaFast.parse(said)?.let { m ->
+            // Local media command: wait a moment so "stop the timer" is not taken for "stop"; more words cancel this job.
+            delay(260)
+            if (!active.value || fastDone) return false
+            fastDone = true
+            instantKey = InstantControls.core(said); instantAt = System.currentTimeMillis()
+            if (!localMode) { armSuppress(); clearPlayback() }
+            muteTurn = true   // beep only: the model must not talk after a media command
+            scope.launch { if (runLocalTool("system_action", buildJsonObject { put("key", "media"); put("value", m) }).first) ack() }
+            return true
+        }
         val (apps, actions) = if (app.repo.matcherNow() != null) app.repo.appsNow() to app.repo.actionsNow()
         else app.repo.snapshot().let { it.first to it.second }
         val hit = InstantControls.find(app, said, apps, longOk = !localMode, actions = actions) ?: return false

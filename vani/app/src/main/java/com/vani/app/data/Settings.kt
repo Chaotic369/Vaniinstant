@@ -207,7 +207,7 @@ class SettingsRepo(private val ctx: Context) {
         if (clean.isEmpty()) return userRulesNow()
         var out: List<String> = emptyList()
         edit { p ->
-            val cur = decodeRules(p[K.userRules]).filterNot { it.equals(clean, true) }
+            val cur = decodeRules(p[K.userRules]).filterNot { it.equals(clean, true) || (!clean.startsWith("WHEN ") && !it.startsWith("WHEN ") && com.vani.app.assistant.RuleGuard.similar(it, clean)) }
             out = (cur + clean).takeLast(200)
             p[K.userRules] = AppJson.encodeToString(out)
         }

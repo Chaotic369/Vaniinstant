@@ -23,11 +23,39 @@ object RuleGuard {
         return null
     }
 
-    /** The "NEVER x" rule that forbids this tool call, if any. */
-    fun blocked(rules: List<String>, call: String): String? {
-        val c = call.lowercase()
-        return rules.lastOrNull { it.startsWith("NEVER ") && it.length > 8 && it.substring(6).trim().lowercase() in c }
+    /** Words that name the phone's basic controls. A "NEVER <one of these>" rule would lock the user out of their own commands, so it is refused. */
+    val PROTECTED = setOf("stop", "play", "pause", "resume", "next", "previous", "prev", "media", "music", "song", "gana", "gaana",
+        "volume", "mute", "system_action", "global_action", "home", "back", "call", "say", "speak", "talk", "anything", "everything", "all",
+        "स्टॉप", "प्ले", "पॉज", "गाना", "रोको")
+
+    /** True when a "NEVER [term]" rule is safe to store (not a core control word and not too short). */
+    fun neverOk(term: String): Boolean {
+        val t = plain(term)
+        return t.length > 2 && t.split(" ").none { it in PROTECTED }
     }
+
+    /** The "NEVER x" rule that forbids this tool call, if any. Whole words only, and never for what the user just asked for by name. */
+    fun blocked(rules: List<String>, call: String): String? {
+        val c = " " + plain(call.replace('_', ' ')) + " "
+        return rules.lastOrNull {
+            if (!it.startsWith("NEVER ") || it.length <= 8) return@lastOrNull false
+            val t = plain(it.substring(6))
+            neverOk(t) && " $t " in c
+        }
+    }
+
+    /** True when [a] and [b] say nearly the same thing, so a new rule should replace the old one instead of piling up. */
+    fun similar(a: String, b: String): Boolean {
+        fun w(s: String) = plain(s).split(" ").filter { it.length > 2 }.toSet()
+        val x = w(a); val y = w(b)
+        if (x.isEmpty() || y.isEmpty()) return false
+        return x.intersect(y).size.toDouble() / x.union(y).size >= 0.7
+    }
+
+    /** True only when a rule explicitly asks Vani to speak after media controls. */
+    fun wantsMediaSpeech(rules: List<String>): Boolean =
+        rules.filterNot { it.startsWith("WHEN ") }.map { it.lowercase() }.lastOrNull { (MEDIA.containsMatchIn(it) || "media" in it) && (HUSH.containsMatchIn(it) || Regex("^(?:speak|talk|announce|reply) after").containsMatchIn(it)) }
+            ?.let { !HUSH.containsMatchIn(it) } ?: false
 
     fun silentAfterMedia(rules: List<String>): Boolean {
         for (r in rules.asReversed().filterNot { it.startsWith("WHEN ") }.map { it.lowercase() }) {
