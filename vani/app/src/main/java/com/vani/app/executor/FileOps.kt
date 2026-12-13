@@ -30,6 +30,25 @@ class FileOps(val root: File, val trash: File) {
             "whatsapp" to "Android/media/com.whatsapp/WhatsApp/Media", "recordings" to "Recordings", "voice recordings" to "Recordings"
         )
         private val SKIP = setOf("Android/data", "Android/obb")
+        /** pattern "type:images" etc. picks files by kind instead of by name. */
+        private val TYPES = mapOf(
+            "images" to setOf("jpg", "jpeg", "png", "gif", "webp", "heic", "bmp"),
+            "videos" to setOf("mp4", "mkv", "mov", "avi", "webm", "3gp"),
+            "audio" to setOf("mp3", "m4a", "wav", "aac", "ogg", "flac", "opus", "amr"),
+            "pdf" to setOf("pdf"),
+            "docs" to setOf("pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "csv", "odt", "rtf"),
+            "archives" to setOf("zip", "rar", "7z", "tar", "gz"),
+            "apks" to setOf("apk", "xapk", "apks")
+        )
+        private val TYPE_ALIAS = mapOf("image" to "images", "photo" to "images", "photos" to "images", "video" to "videos", "song" to "audio", "songs" to "audio", "music" to "audio",
+            "pdfs" to "pdf", "doc" to "docs", "document" to "docs", "documents" to "docs", "archive" to "archives", "zip" to "archives", "zips" to "archives", "apk" to "apks")
+        fun typeExts(pattern: String): Set<String>? {
+            val p = pattern.trim().lowercase()
+            if (!p.startsWith("type:")) return null
+            val k = p.removePrefix("type:").trim()
+            return TYPES[TYPE_ALIAS[k] ?: k]
+        }
+        private const val MAX_UNZIP_ENTRIES = 20000
         fun human(b: Long): String = when {
             b >= 1L shl 30 -> "%.1f GB".format(b / 1073741824.0)
             b >= 1L shl 20 -> "%.1f MB".format(b / 1048576.0)
@@ -48,11 +67,20 @@ class FileOps(val root: File, val trash: File) {
         return c
     }
     private fun rel(f: File) = f.canonicalFile.path.removePrefix(rootC.path).trimStart('/').ifEmpty { "/" }
+    private fun within(child: File, parent: File): Boolean {
+        val c = child.canonicalPath; val p = parent.canonicalPath
+        return c == p || c.startsWith(p + File.separator)
+    }
+
+    /** True when a folder walk hit its limit, so totals and lists may be incomplete. Reset at the start of storage/biggest/recent. */
+    @Volatile var truncated = false
+    private fun truncNote() = if (truncated) " (Very large: only the first part of the storage was scanned, so this may be incomplete.)" else ""
+
     private fun skipDir(d: File): Boolean = d.canonicalFile == trashC || SKIP.any { rel(d).startsWith(it) }
 
     private fun walk(base: File, maxVisit: Int = 40000): Sequence<File> {
         var n = 0
-        return base.walkTopDown().onEnter { !skipDir(it) }.takeWhile { ++n <= maxVisit }.filter { it != base }
+        return base.walkTopDown().onEnter { !skipDir(it) }.takeWhile { if (++n > maxVisit) { truncated = true; false } else true }.filter { it != base }
     }
 
     fun uniqueTarget(dir: File, name: String): File {
@@ -98,10 +126,11 @@ class FileOps(val root: File, val trash: File) {
 
     // ---------- selecting many ----------
     fun select(dir: File, pattern: String = "", olderDays: Int = 0, minMB: Double = 0.0, recursive: Boolean = true, filesOnly: Boolean = true): List<File> {
-        val rx = if (pattern.isBlank()) null else glob(pattern)
+        val exts = typeExts(pattern)
+        val rx = if (pattern.isBlank() || exts != null) null else glob(pattern)
         val cutoff = if (olderDays > 0) System.currentTimeMillis() - olderDays * 86_400_000L else Long.MAX_VALUE
         val seq = if (recursive) walk(dir) else (dir.listFiles()?.asSequence() ?: emptySequence())
-        return seq.filter { (!filesOnly || it.isFile) && (rx == null || rx.containsMatchIn(it.name)) && it.lastModified() <= cutoff && (minMB <= 0.0 || it.length() >= minMB * 1048576) }.toList()
+        return seq.filter { (!filesOnly || it.isFile) && (rx == null || rx.containsMatchIn(it.name)) && (exts == null || (it.isFile && it.extension.lowercase() in exts)) && it.lastModified() <= cutoff && (minMB <= 0.0 || it.length() >= minMB * 1048576) }.toList()
     }
 
     private fun sizeOf(f: File): Long = if (f.isFile) f.length() else walk(f).filter { it.isFile }.sumOf { it.length() }
@@ -119,19 +148,22 @@ class FileOps(val root: File, val trash: File) {
         else "${rel(f)}: ${human(f.length())}, changed ${java.util.Date(f.lastModified())}."
 
     fun storage(): String {
+        truncated = false
         val t = rootC.totalSpace; val free = rootC.usableSpace
         val tops = (rootC.listFiles() ?: emptyArray()).filter { it.isDirectory && !skipDir(it) }.map { it.name to sizeOf(it) }.sortedByDescending { it.second }.take(5)
-        return "Storage: ${human(t - free)} used of ${human(t)}, ${human(free)} free. Biggest folders: " + tops.joinToString("; ") { "${it.first} ${human(it.second)}" } + "."
+        return "Storage: ${human(t - free)} used of ${human(t)}, ${human(free)} free. Biggest folders: " + tops.joinToString("; ") { "${it.first} ${human(it.second)}" } + "." + truncNote()
     }
 
     fun biggest(dir: File, n: Int = 8): String {
+        truncated = false
         val l = walk(dir).filter { it.isFile }.sortedByDescending { it.length() }.take(n).toList()
-        return if (l.isEmpty()) "No files in ${rel(dir)}." else "Biggest files in ${rel(dir)}: " + l.joinToString("; ") { "${rel(it)} ${human(it.length())}" }
+        return if (l.isEmpty()) "No files in ${rel(dir)}." else "Biggest files in ${rel(dir)}: " + l.joinToString("; ") { "${rel(it)} ${human(it.length())}" } + truncNote()
     }
 
     fun recent(dir: File, n: Int = 8): String {
+        truncated = false
         val l = walk(dir).filter { it.isFile }.sortedByDescending { it.lastModified() }.take(n).toList()
-        return if (l.isEmpty()) "No files in ${rel(dir)}." else "Newest in ${rel(dir)}: " + l.joinToString("; ") { "${rel(it)} (${human(it.length())})" }
+        return if (l.isEmpty()) "No files in ${rel(dir)}." else "Newest in ${rel(dir)}: " + l.joinToString("; ") { "${rel(it)} (${human(it.length())})" } + truncNote()
     }
 
     private fun hash(f: File): String { val md = MessageDigest.getInstance("SHA-1"); f.inputStream().use { i -> val b = ByteArray(65536); while (true) { val r = i.read(b); if (r < 0) break; md.update(b, 0, r) } }; return md.digest().joinToString("") { "%02x".format(it) } }
@@ -170,6 +202,7 @@ class FileOps(val root: File, val trash: File) {
     fun readText(f: File, max: Int = 1500): String {
         if (!f.isFile) throw FileFailure("FAILED: ${rel(f)} is not a file.")
         val t = f.bufferedReader().use { r -> val b = CharArray(max + 1); val n = r.read(b); if (n <= 0) "" else String(b, 0, n) }
+        if (t.take(512).any { it == '\u0000' }) throw FileFailure("FAILED: ${rel(f)} is not a text file (${human(f.length())}). Use open or share for it.")
         return if (t.length > max) t.take(max) + "... (cut; the file is ${human(f.length())})" else t
     }
 
@@ -212,7 +245,7 @@ class FileOps(val root: File, val trash: File) {
     }
 
     fun move(src: File, dir: File): String {
-        if (src.isDirectory && dir.canonicalPath.startsWith(src.canonicalPath)) throw FileFailure("FAILED: cannot move a folder into itself.")
+        if (src.isDirectory && within(dir, src)) throw FileFailure("FAILED: cannot move a folder into itself.")
         if (src.parentFile?.canonicalFile == dir.canonicalFile) return "VERIFIED: ${src.name} is already in ${rel(dir)}."
         val to = uniqueTarget(dir, src.name); val from = src.canonicalFile
         moveRaw(src, to)
@@ -222,7 +255,7 @@ class FileOps(val root: File, val trash: File) {
     }
 
     fun copy(src: File, dir: File, newName: String? = null): String {
-        if (src.isDirectory && dir.canonicalPath.startsWith(src.canonicalPath)) throw FileFailure("FAILED: cannot copy a folder into itself.")
+        if (src.isDirectory && within(dir, src)) throw FileFailure("FAILED: cannot copy a folder into itself.")
         val to = uniqueTarget(dir, newName ?: src.name)
         if (src.isDirectory) src.copyRecursively(to, false) else src.copyTo(to, false)
         if (!to.exists() || sizeOf(to) != sizeOf(src)) throw FileFailure("FAILED: the copy of ${src.name} is incomplete.")
@@ -232,6 +265,7 @@ class FileOps(val root: File, val trash: File) {
 
     // ---------- trash ----------
     fun delete(f: File, quiet: Boolean = false): String {
+        if (!quiet) runCatching { purgeOld(30) }
         if (f.canonicalFile == rootC || f.canonicalFile == trashC) throw FileFailure("FAILED: that folder cannot be deleted.")
         trash.mkdirs()
         val id = System.currentTimeMillis().toString() + (trash.list()?.size ?: 0)
@@ -242,6 +276,19 @@ class FileOps(val root: File, val trash: File) {
         index.appendText("$id\t${orig.path}\t${System.currentTimeMillis()}\n")
         if (!quiet) remember("delete ${orig.name}") { restore(orig.name) }
         return "VERIFIED: deleted ${orig.name} (${human(size)}); it is in the Vani trash and can be restored."
+    }
+
+    /** Permanently removes trash items older than [days] so deleted files cannot fill the phone forever. Returns how many. */
+    fun purgeOld(days: Int = 30): Int {
+        if (!index.exists()) return 0
+        val cutoff = System.currentTimeMillis() - days * 86_400_000L
+        val keep = ArrayList<String>(); var gone = 0
+        for (l in index.readLines()) {
+            val p = l.split('\t'); val ts = p.getOrNull(2)?.toLongOrNull()
+            if (p.size == 3 && ts != null && ts < cutoff) { File(trash, p[0]).deleteRecursively(); gone++ } else if (l.isNotBlank()) keep += l
+        }
+        if (gone > 0) index.writeText(keep.joinToString("\n", postfix = "\n"))
+        return gone
     }
 
     private fun entries() = if (index.exists()) index.readLines().mapNotNull { l -> l.split('\t').takeIf { it.size == 3 && File(trash, it[0]).exists() } } else emptyList()
@@ -271,11 +318,17 @@ class FileOps(val root: File, val trash: File) {
     // ---------- zip ----------
     fun zip(items: List<File>, out: File): String {
         val target = uniqueTarget(out.parentFile ?: rootC, out.name)
+        val seen = HashSet<String>()
         ZipOutputStream(target.outputStream().buffered()).use { z ->
             for (it in items) {
                 val base = it.canonicalFile.parentFile
                 val files = if (it.isDirectory) walk(it).filter { f -> f.isFile }.toList() else listOf(it)
-                for (f in files) { z.putNextEntry(ZipEntry(f.canonicalFile.relativeTo(base).path)); f.inputStream().use { i -> i.copyTo(z) }; z.closeEntry() }
+                for (f in files) {
+                    if (f.canonicalFile == target.canonicalFile) continue   // zipping a folder that will hold the zip itself
+                    var name = f.canonicalFile.relativeTo(base).path
+                    if (!seen.add(name)) { var k = 2; while (!seen.add("$k/$name")) k++; name = "$k/$name" }   // two items with the same name
+                    z.putNextEntry(ZipEntry(name)); f.inputStream().use { i -> i.copyTo(z) }; z.closeEntry()
+                }
             }
         }
         if (!target.exists() || target.length() == 0L) throw FileFailure("FAILED: the zip was not created.")
@@ -286,14 +339,28 @@ class FileOps(val root: File, val trash: File) {
     fun unzip(zip: File, dir: File): String {
         val out = uniqueTarget(dir, zip.nameWithoutExtension); var n = 0
         out.mkdirs()
-        ZipInputStream(zip.inputStream().buffered()).use { z ->
-            while (true) {
-                val e = z.nextEntry ?: break
-                val f = File(out, e.name)
-                if (!f.canonicalPath.startsWith(out.canonicalPath + File.separator)) throw FileFailure("FAILED: the zip contains an unsafe path, so I stopped.")
-                if (e.isDirectory) f.mkdirs() else { f.parentFile?.mkdirs(); f.outputStream().use { o -> z.copyTo(o) }; n++ }
+        val room = (dir.usableSpace - 100L * 1048576).coerceAtLeast(0L); var total = 0L
+        try {
+            ZipInputStream(zip.inputStream().buffered()).use { z ->
+                while (true) {
+                    val e = z.nextEntry ?: break
+                    val f = File(out, e.name)
+                    if (!f.canonicalPath.startsWith(out.canonicalPath + File.separator)) throw FileFailure("FAILED: the zip contains an unsafe path, so I stopped.")
+                    if (e.isDirectory) { f.mkdirs(); continue }
+                    if (++n > MAX_UNZIP_ENTRIES) throw FileFailure("FAILED: the zip holds more than $MAX_UNZIP_ENTRIES files, so I stopped.")
+                    f.parentFile?.mkdirs()
+                    f.outputStream().use { o ->
+                        val b = ByteArray(65536)
+                        while (true) {
+                            val r = z.read(b); if (r < 0) break
+                            total += r
+                            if (total > room) throw FileFailure("FAILED: unzipping needs more space than the phone has free, so I stopped and removed the partial folder.")
+                            o.write(b, 0, r)
+                        }
+                    }
+                }
             }
-        }
+        } catch (t: Throwable) { out.deleteRecursively(); throw t }
         remember("unzip ${zip.name}") { delete(out, quiet = true); "Removed the unzipped folder ${out.name}." }
         return "VERIFIED: unzipped $n files into ${rel(out)}."
     }

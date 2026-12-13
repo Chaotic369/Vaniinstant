@@ -951,7 +951,7 @@ When you finish a task, say so in one short sentence. If the user says stop or g
                 "op" to "find|add|edit|add_number|remove_number|delete|undo|favorite|duplicates|merge|list|open", "name" to "The contact's name as the user said it, or a number, to find an existing contact",
                 "number" to "Phone number (add, add_number, remove_number)", "email" to "Email (add)", "company" to "Company (add)", "note" to "Note (add)",
                 "field" to "For edit: name, number, email, company, note or nickname", "value" to "For edit: the new value. For add_number/remove_number: the number. For favorite: on or off", "label" to "For add_number: mobile, home or work", required = listOf("op")),
-            decl("files", "Phone file manager and file manipulation, done by the phone itself with no screen taps. op: list, info, storage (space used and free), biggest, recent, find, read, mkdir, create (new text file), write, append, rename, copy, move, delete (goes to a trash, can be restored), trash, restore, empty_trash, undo (undo the last change), zip, unzip, duplicates, delete_duplicates, open, share. path may be a folder name like Downloads, DCIM, Camera, Documents, a file name, or a full path. For many files use pattern (like *.apk), older_days or min_mb instead of one path. If the result says CONFIRM, tell the user and call again with confirmed=true only after they say yes.",
+            decl("files", "Phone file manager and file manipulation, done by the phone itself with no screen taps. op: list, info, storage (space used and free), biggest, recent, find, read, mkdir, create (new text file), write, append, rename, copy, move, delete (goes to a trash, can be restored), trash, restore, empty_trash, undo (undo the last change), zip, unzip, duplicates, delete_duplicates, open, share. path may be a folder name like Downloads, DCIM, Camera, Documents, a file name, or a full path. For many files use pattern (like *.apk, or by kind: type:images, type:videos, type:audio, type:pdf, type:docs, type:archives, type:apks), older_days or min_mb instead of one path. Deleted items stay in the trash 30 days, then are removed automatically. If the result says CONFIRM, tell the user and call again with confirmed=true only after they say yes.",
                 "op" to "list|info|storage|biggest|recent|find|read|mkdir|create|write|append|rename|copy|move|delete|trash|restore|empty_trash|undo|zip|unzip|duplicates|delete_duplicates|open|share",
                 "path" to "File or folder: a place (Downloads, Camera, Documents), a name, or a full path", "to" to "Destination folder for copy, move, unzip", "name" to "New name (rename, mkdir, create, zip) or name to restore",
                 "text" to "Text for create, write, append", "pattern" to "Wildcard such as *.pdf or part of a name, to act on many files", "older_days" to "Only files older than this many days", "min_mb" to "Only files at least this many MB",
@@ -999,14 +999,14 @@ When you finish a task, say so in one short sentence. If the user says stop or g
             if (calls != null) { instantEnd(); clearPlayback(); scope.launch { runCalls(calls) } }
             val sc = o["serverContent"] as? JsonObject ?: return@runCatching
             if (sc["modelTurn"] != null || sc["outputTranscription"] != null || sc["turnComplete"] != null || sc["generationComplete"] != null) instantEnd()
-            if ((sc["interrupted"] as? JsonPrimitive)?.booleanOrNull == true) clearPlayback()
+            if ((sc["interrupted"] as? JsonPrimitive)?.booleanOrNull == true && !selfEchoInterrupt()) clearPlayback()
             ((sc["modelTurn"] as? JsonObject)?.get("parts") as? JsonArray)?.forEach { p ->
                 val data = (((p as? JsonObject)?.get("inlineData") as? JsonObject)?.get("data") as? JsonPrimitive)?.contentOrNull
-                if (data != null && !muteTurn && gateOkSoft() && !suppressing()) playQueue.trySend(Base64.decode(data, Base64.DEFAULT))
+                if (data != null && !muteTurn && !suppressing() && (turnAudioOpen || gateOkSoft())) { turnAudioOpen = true; playQueue.trySend(Base64.decode(data, Base64.DEFAULT)) }
             }
             ((sc["inputTranscription"] as? JsonObject)?.get("text") as? JsonPrimitive)?.contentOrNull?.let { addSpeech("you", it) }
             ((sc["outputTranscription"] as? JsonObject)?.get("text") as? JsonPrimitive)?.contentOrNull?.let { if (!muteTurn && gateOkSoft() && !suppressing()) addSpeech("vani", it) }
-            if ((sc["turnComplete"] as? JsonPrimitive)?.booleanOrNull == true) { suppressUntil = 0L; muteTurn = false; flushSpeech(); if (lastUserText.isNotBlank()) { recentUserText = lastUserText; recentUserAt = System.currentTimeMillis() }; if (lastUserText.isNotBlank()) { val said = lastUserText; scope.launch { fireRule(said); firedFor = ""; suppressUntil = 0L } }; lastUserText = ""; app.overlay.setLiveMode(OverlayManager.ORB_LISTENING) }
+            if ((sc["turnComplete"] as? JsonPrimitive)?.booleanOrNull == true) { suppressUntil = 0L; muteTurn = false; turnAudioOpen = false; flushSpeech(); if (lastUserText.isNotBlank()) { recentUserText = lastUserText; recentUserAt = System.currentTimeMillis() }; if (lastUserText.isNotBlank()) { val said = lastUserText; scope.launch { fireRule(said); firedFor = ""; suppressUntil = 0L } }; lastUserText = ""; app.overlay.setLiveMode(OverlayManager.ORB_LISTENING) }
         }
     }
 
@@ -1066,8 +1066,11 @@ When you finish a task, say so in one short sentence. If the user says stop or g
                     val n = rec.read(chunk, 0, chunk.size)
                     if (n < 0) break
                     if (n == 0) continue
-                    if (!aec && System.currentTimeMillis() < playingUntil) continue   // with echo cancellation the mic stays open while Vani talks, so "flash off" works over it; without it, pause so Vani does not hear itself
-                    app.overlay.pushLiveLevel(rmsOf(chunk, n))
+                    val lvl = rmsOf(chunk, n)
+                    if (lvl > LOUD_MIC) lastLoudMicAt = System.currentTimeMillis()
+                    // While Vani talks only a loud, close voice goes up (so "stop" still works). Its own echo stays below this and no longer makes Gemini cut the reply.
+                    if (System.currentTimeMillis() < playingUntil && (!aec || lvl <= LOUD_MIC)) continue
+                    app.overlay.pushLiveLevel(lvl)
                     val b64 = Base64.encodeToString(chunk, 0, n, Base64.NO_WRAP)
                     ws?.send("""{"realtimeInput":{"audio":{"data":"$b64","mimeType":"audio/pcm;rate=16000"}}}""")
                     cap?.send(b64)
@@ -1107,16 +1110,30 @@ When you finish a task, say so in one short sentence. If the user says stop or g
         val q = playQueue
         playJob = scope.launch(Dispatchers.IO) {
             try {
+                var lastWrite = 0L
                 for (c in q) {
-                    while (chain && System.currentTimeMillis() - chainAt < 1_500L) delay(50)
-                    t.write(c, 0, c.size); playingUntil = System.currentTimeMillis() + 700L; app.overlay.pushLiveLevel(rmsOf(c, c.size))
+                    if (System.currentTimeMillis() - lastWrite > 400L) {   // start of an utterance only: wait for the action chain, then let a little audio pile up so network jitter cannot starve the player
+                        while (chain && System.currentTimeMillis() - chainAt < 1_500L) delay(50)
+                        delay(150)
+                    }
+                    t.write(c, 0, c.size); lastWrite = System.currentTimeMillis(); playingUntil = lastWrite + 700L; app.overlay.pushLiveLevel(rmsOf(c, c.size))
                 }
             } finally { playingUntil = 0L; runCatching { t.stop() }; t.release() }
         }
     }
 
+    /** Audio of the current reply has started: keep playing it to the end even if the transcript gate flips mid-sentence (that made the voice stop and start). */
+    @Volatile private var turnAudioOpen = false
+    @Volatile private var lastLoudMicAt = 0L
+    /** Gemini's "interrupted" while Vani is still talking and the mic has heard no loud near-field voice = its own echo; do not cut the reply for it. */
+    private fun selfEchoInterrupt(): Boolean {
+        val n = System.currentTimeMillis()
+        return n < playingUntil && n - lastLoudMicAt > 600L
+    }
+
     /** The user spoke over Vani: drop queued speech immediately. */
     private fun clearPlayback() {
+        turnAudioOpen = false
         while (playQueue.tryReceive().isSuccess) { }
         track?.let { runCatching { it.pause(); it.flush(); it.play() } }
     }
@@ -1945,6 +1962,8 @@ When you finish a task, say so in one short sentence. If the user says stop or g
         @Volatile private var unchangedStreak = 0
         /** Time until which Vani's own voice is still coming out of the speaker; the microphone is not streamed meanwhile, so the voice is not heard as an interruption. */
         @Volatile private var playingUntil = 0L
+        /** Mic level (rmsOf scale 0..1) above which a frame counts as the user's own voice while Vani is speaking. Raise it if Vani still cuts itself, lower it if "stop" is not heard. */
+        private val LOUD_MIC = 0.40f
 
         /**
          * The numbered screen list sent back with every tool result and with every local-mode request.

@@ -456,7 +456,7 @@ Tools: switch_mode(mode), vani_settings(action,key,value), window_manage(action,
         val inBlackout = com.vani.app.executor.BlackoutOverlay.black
         val isStop = STOP.matches(cleaned)
         val gatePassed = inBlackout || !app.latestPrefs.vaniFirst || VaniGate.strip(cleaned) != null || (System.currentTimeMillis() - live.askedAt <= 20_000L)
-        if (isSpeaking && (isStop || gatePassed)) {
+        if (isSpeaking && (isStop || VaniGate.strip(cleaned) != null)) {
             mainHandler.removeCallbacks(ttsWatchdog)
             lastSpokenText = currentSpeakingText; lastSpokenEndMs = System.currentTimeMillis()
             runCatching { tts?.stop() }
@@ -632,7 +632,7 @@ Tools: switch_mode(mode), vani_settings(action,key,value), window_manage(action,
                                 VaniGate.strip(cleaned) != null ||
                                 (System.currentTimeMillis() - live.askedAt <= 20_000L)
 
-                            if (isSpeaking && (isStop || gatePassed)) {
+                            if (isSpeaking && (isStop || VaniGate.strip(cleaned) != null)) {
                                 Log.i(TAG, com.vani.app.data.Redact.text("Barge-in cut: '$cleaned'"))
                                 mainHandler.removeCallbacks(ttsWatchdog)
                                 lastSpokenText = currentSpeakingText
