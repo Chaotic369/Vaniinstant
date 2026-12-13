@@ -211,11 +211,11 @@ class WebBridge(private val a: MainActivity) {
     private fun prefsJson(p: Prefs) = buildJsonObject {
         put("silenceSec", p.silenceSec); put("model", p.model); put("wakeEnabled", p.wakeEnabled); put("wakeSensitivity", p.wakeSensitivity)
         put("volumeDoubleDown", p.volumeDoubleDown); put("volumeUpDown", p.volumeUpDown); put("floatingButton", p.floatingButton)
-        put("confirmRisky", p.confirmRisky); put("vaniFirst", p.vaniFirst); put("turboSteps", p.turboSteps); put("hasGeminiKey", p.hasGeminiKey); put("hasPicoKey", p.hasPicoKey); put("hasWakeModel", p.wakeModelPath.isNotBlank())
-        put("externalTriggers", p.externalTriggers); put("liveModel", p.liveModel); put("instantModel", p.instantModel)
+        put("confirmRisky", p.confirmRisky); put("vaniFirst", p.vaniFirst); put("turboSteps", p.turboSteps); put("smartTranscribe", p.smartTranscribe); put("hasGeminiKey", p.hasGeminiKey); put("hasPicoKey", p.hasPicoKey); put("hasWakeModel", p.wakeModelPath.isNotBlank())
+        put("externalTriggers", p.externalTriggers); put("liveModel", p.liveModel); put("instantModel", p.instantModel); put("liveVoice", p.liveVoice)
         put("overlayOpacity", p.overlayOpacity); put("overlayBg", p.overlayBg); put("overlayText", p.overlayText); put("overlayRadius", p.overlayRadius); put("overlayOrb", p.overlayOrb); put("overlayOutline", p.overlayOutline); put("overlayWidth", p.overlayWidth); put("voiceOutput", p.voiceOutput); put("autoSaveTasks", p.autoSaveTasks); put("accent", p.accent); put("widgets", p.widgets)
         put("wakeEngine", p.wakeEngine); put("owwThreshold", p.owwThreshold); put("owwReady", WakeControl.owwReady(app))
-        put("liveEngine", p.liveEngine); put("noWait", com.vani.app.assistant.InstantControls.noWait(app)); put("askBeforeSend", p.askBeforeSend); put("autoReadScreen", p.autoReadScreen); put("searchBrowser", p.searchBrowser); put("localModel", localJson())
+        put("liveEngine", p.liveEngine); put("noWait", com.vani.app.assistant.InstantControls.noWait(app)); put("localSpeak", p.localSpeak); put("localOffline", p.localOffline); put("localTranscribe", p.localTranscribe); put("askBeforeSend", p.askBeforeSend); put("autoReadScreen", p.autoReadScreen); put("searchBrowser", p.searchBrowser); put("localModel", localJson())
         put("autoPinPay", p.autoPinPay); put("hasSavedPin", p.hasSavedPin); put("userRules", buildJsonArray { p.userRules.forEach { add(it) } })
         put("liveModels", buildJsonArray { LIVE_MODELS.forEach { (id, d) -> addJsonObject { put("id", id); put("desc", d) } } })
     }
@@ -779,6 +779,11 @@ class WebBridge(private val a: MainActivity) {
             "model" -> s.setModel(v.content)
             "liveModel" -> s.setLiveModel(v.content)
             "instantModel" -> s.setInstantModel(v.content)
+            "liveVoice" -> s.setLiveVoice(v.content)
+            "smartTranscribe" -> s.setSmartTranscribe(v.boolean)
+            "localSpeak" -> s.setLocalSpeak(v.boolean)
+            "localOffline" -> s.setLocalOffline(v.boolean)
+            "localTranscribe" -> s.setLocalTranscribe(v.boolean)
             "overlayOpacity" -> { s.setOverlayOpacity(v.float.toInt()); app.overlay.applyPrefs(s.prefs.first()) }
             "overlayBg" -> { s.setOverlayBg(v.content); app.overlay.applyPrefs(s.prefs.first()) }
             "overlayText" -> { s.setOverlayText(v.float); app.overlay.applyPrefs(s.prefs.first()) }

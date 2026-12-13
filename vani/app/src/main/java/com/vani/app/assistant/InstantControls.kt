@@ -67,10 +67,14 @@ object AppVoice {
         r(Tog("floatingButton", false, "Floating button"), "floating mic button", "floating button", "floating mic", "mic button")
         r(Tog("volumeUpDown", false, "Volume up then down trigger"), "volume up down trigger", "volume up then down trigger")
         r(Tog("volumeDoubleDown", false, "Volume down trigger"), "double volume down trigger", "volume down trigger")
+        r(Tog("localSpeak", false, "Spoken replies"), "speak replies aloud", "speak replies", "spoken replies", "voice replies")
+        r(Tog("localOffline", false, "Offline only"), "offline only mode", "offline only", "offline mode")
+        r(Tog("localTranscribe", false, "Transcribe only"), "gemini transcribes only", "transcribe only")
+        r(Tog("smartTranscribe", false, "Smart transcribe"), "gemini transcribes", "smart transcribe", "smart transcription")
         r(Tog("askBeforeSend", false, "Ask before sending"), "ask before sending messages", "ask before sending", "ask before send")
         r(Tog("autoReadScreen", false, "Read screen before replies"), "read the screen before each reply", "read screen before reply", "auto read screen")
         r(Tog("autoSaveTasks", false, "Auto save tasks"), "auto save successful tasks", "auto save tasks", "auto save")
-        r(Tog("noWait", false, "No wait"), "no wait mode", "no wait")
+        r(Tog("noWait", true, "No wait"), "no wait mode", "no wait")
         r(Tog("overlayOutline", false, "Overlay outline"), "caption outline", "overlay outline")
         r(Tog("orb", true, "AI orb"), "ai orb")
         r(Tog("glow", true, "Edge glow"), "edge glow")
@@ -168,6 +172,10 @@ object AppVoice {
         "floatingButton" -> p.floatingButton
         "volumeUpDown" -> p.volumeUpDown
         "volumeDoubleDown" -> p.volumeDoubleDown
+        "localSpeak" -> p.localSpeak
+        "localOffline" -> p.localOffline
+        "localTranscribe" -> p.localTranscribe
+        "smartTranscribe" -> p.smartTranscribe
         "askBeforeSend" -> p.askBeforeSend
         "autoReadScreen" -> p.autoReadScreen
         "autoSaveTasks" -> p.autoSaveTasks
@@ -278,6 +286,10 @@ object AppVoice {
                 "floatingButton" -> { s.setFloat(v); a.overlay.showFloatingButton(v) }
                 "volumeUpDown" -> s.setVolUD(v)
                 "volumeDoubleDown" -> s.setVolDD(v)
+                "localSpeak" -> s.setLocalSpeak(v)
+                "localOffline" -> s.setLocalOffline(v)
+                "localTranscribe" -> s.setLocalTranscribe(v)
+                "smartTranscribe" -> s.setSmartTranscribe(v)
                 "askBeforeSend" -> s.setAskBeforeSend(v)
                 "autoReadScreen" -> s.setAutoReadScreen(v)
                 "autoSaveTasks" -> s.setAutoSaveTasks(v)
@@ -586,7 +598,7 @@ object InstantControls {
     fun chain(ctx: Context): Boolean = prefs(ctx).getBoolean("chain", false)
 
     /** System speech only: remove every wait (silence windows, hold timers, loop pauses). Kept in its own file so "Reset controls" does not clear it. */
-    fun noWait(ctx: Context): Boolean = ctx.getSharedPreferences("vani_speech", Context.MODE_PRIVATE).getBoolean("nowait", false)
+    fun noWait(ctx: Context): Boolean = ctx.getSharedPreferences("vani_speech", Context.MODE_PRIVATE).getBoolean("nowait", true)
     fun setNoWait(ctx: Context, v: Boolean) { ctx.getSharedPreferences("vani_speech", Context.MODE_PRIVATE).edit().putBoolean("nowait", v).apply() }
 
     private val APP_VERBS = setOf("open", "launch", "start")

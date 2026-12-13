@@ -85,6 +85,12 @@ data class Prefs(
         val overlayWidth: Int = 180,
     /** Live engine: "cloud" = Gemini Live (audio streamed to Google), "local" = on-device sherpa-onnx speech recognition + Android TTS. */
     val liveEngine: String = "cloud",
+    /** Local live: read Vani's replies aloud with the phone's text-to-speech. */
+    val localSpeak: Boolean = true,
+    /** Local live: never call Gemini; only saved actions, "open <app>" and "call <contact>" work. */
+    val localOffline: Boolean = false,
+    /** Local live: Gemini only transcribes the audio (more accurate than the on-device model); saved actions, "open <app>" and "call <contact>" then run locally. */
+    val localTranscribe: Boolean = false,
     /** Ask once before sending a WhatsApp / Gmail message, even when the user clearly asked. Off = a clear request goes straight through. */
     val askBeforeSend: Boolean = false,
     /** Read the screen before the model is asked, but only when the request points at it ("this", "here", tap, scroll). Off = never; the model calls read_screen when it needs the screen. */
@@ -93,6 +99,8 @@ data class Prefs(
     val searchBrowser: String = "chrome",
     /** Vani stays on but only acts when the sentence starts with "Vani". */
     val vaniFirst: Boolean = false,
+    /** Local live: Gemini transcribes each command (Hindi / Hinglish safe) and the Gemini brain still does the work. */
+    val smartTranscribe: Boolean = true,
     /** Turbo steps: cut the short pauses between action steps and skip waiting for the screen to settle. Faster, but taps can land before a screen is ready. */
     val turboSteps: Boolean = false,
     /** Permanently skip payment/PIN confirmations and auto-enter saved PIN until turned off by the user. */
@@ -105,6 +113,8 @@ data class Prefs(
         val widgets: String = "{}",
         /** Gemini instant mode: "live" (Gemini 4 Live thinks) or "transcribe" (3.5 Transcribe Live, the app acts). */
         val instantModel: String = "live",
+        /** Gemini Live prebuilt voice name. */
+        val liveVoice: String = "Puck",
     )
 
 class SettingsRepo(private val ctx: Context) {
@@ -119,8 +129,8 @@ class SettingsRepo(private val ctx: Context) {
         val wakeEngine = stringPreferencesKey("wake_engine"); val owwThr = floatPreferencesKey("oww_threshold")
         val oOpacity = intPreferencesKey("ov_opacity_v2"); val oBg = stringPreferencesKey("ov_bg_v2"); val oText = floatPreferencesKey("ov_text")
         val oRadius = intPreferencesKey("ov_radius"); val oOrb = intPreferencesKey("ov_orb"); val oOutline = booleanPreferencesKey("ov_outline"); val voiceOut = stringPreferencesKey("voice_output"); val autoSave = booleanPreferencesKey("auto_save_tasks"); val accent = stringPreferencesKey("accent_v2"); val oWidth = intPreferencesKey("ov_width")
-        val vaniFirst = booleanPreferencesKey("vani_first"); val turbo = booleanPreferencesKey("turbo_steps")
-        val liveEngine = stringPreferencesKey("live_engine"); val askSend = booleanPreferencesKey("ask_before_send"); val autoRead = booleanPreferencesKey("auto_read_screen"); val searchBrowser = stringPreferencesKey("search_browser")
+        val vaniFirst = booleanPreferencesKey("vani_first"); val smartTranscribe = booleanPreferencesKey("smart_transcribe"); val turbo = booleanPreferencesKey("turbo_steps")
+        val liveEngine = stringPreferencesKey("live_engine"); val localSpeak = booleanPreferencesKey("local_speak"); val localOffline = booleanPreferencesKey("local_offline"); val localTranscribe = booleanPreferencesKey("local_transcribe"); val liveVoice = stringPreferencesKey("live_voice"); val askSend = booleanPreferencesKey("ask_before_send"); val autoRead = booleanPreferencesKey("auto_read_screen"); val searchBrowser = stringPreferencesKey("search_browser")
         val autoPinPay = booleanPreferencesKey("auto_pin_pay"); val vaultPw = stringPreferencesKey("vault_pw_enc"); val userRules = stringPreferencesKey("user_rules_json")
                 val widgets = stringPreferencesKey("widget_style"); val instantModel = stringPreferencesKey("instant_model")
     }
@@ -141,8 +151,8 @@ class SettingsRepo(private val ctx: Context) {
             p[K.gKey] != null, p[K.pKey] != null, p[K.wakeModel] ?: "", p[K.ext] ?: false, p[K.liveModel] ?: DEFAULT_LIVE_MODEL,
             p[K.wakeEngine] ?: "porcupine", p[K.owwThr] ?: 0.5f,
             p[K.oOpacity] ?: 96, p[K.oBg] ?: "#FFFFFF", p[K.oText] ?: 14.5f, p[K.oRadius] ?: 20, p[K.oOrb] ?: 60, p[K.oOutline] ?: false, p[K.voiceOut] ?: "speaker", p[K.autoSave] ?: true, p[K.accent] ?: "#18181B", p[K.oWidth] ?: 180,
-            (p[K.liveEngine]?.let { if (it == "system") "local" else it } ?: "cloud"), p[K.askSend] ?: false, p[K.autoRead] ?: true, p[K.searchBrowser] ?: "chrome", p[K.vaniFirst] ?: false, p[K.turbo] ?: false,
-            ap, p[K.vaultPw] != null, rules, p[K.widgets] ?: "{}", p[K.instantModel] ?: "live")
+            (p[K.liveEngine]?.let { if (it == "system") "local" else it } ?: "cloud"), p[K.localSpeak] ?: true, p[K.localOffline] ?: false, p[K.localTranscribe] ?: false, p[K.askSend] ?: false, p[K.autoRead] ?: true, p[K.searchBrowser] ?: "chrome", p[K.vaniFirst] ?: false, p[K.smartTranscribe] ?: true, p[K.turbo] ?: false,
+            ap, p[K.vaultPw] != null, rules, p[K.widgets] ?: "{}", p[K.instantModel] ?: "live", p[K.liveVoice] ?: "Puck")
     }
     suspend fun edit(f: (MutablePreferences) -> Unit) { ctx.store.edit { f(it) } }
     suspend fun setSilence(v: Float) = edit { it[K.silence] = v.coerceIn(0f, 10f) }
@@ -161,6 +171,11 @@ class SettingsRepo(private val ctx: Context) {
         suspend fun setLiveModel(v: String) = edit { it[K.liveModel] = v.trim().removePrefix("models/") }
     suspend fun setOverlayWidth(v: Int) = edit { it[K.oWidth] = v.coerceIn(120, 260) }
     suspend fun setLiveEngine(v: String) = edit { it[K.liveEngine] = if (v == "local") "local" else "cloud" }
+    suspend fun setLocalSpeak(v: Boolean) = edit { it[K.localSpeak] = v }
+    suspend fun setLocalOffline(v: Boolean) = edit { it[K.localOffline] = v }
+    suspend fun setLocalTranscribe(v: Boolean) = edit { it[K.localTranscribe] = v }
+    suspend fun setSmartTranscribe(v: Boolean) = edit { it[K.smartTranscribe] = v }
+    suspend fun setLiveVoice(v: String) = edit { it[K.liveVoice] = v }
     suspend fun setInstantModel(v: String) = edit { it[K.instantModel] = if (v == "transcribe") "transcribe" else "live" }
     suspend fun setWidgets(v: String) = edit { it[K.widgets] = v.take(2000) }
     suspend fun setAskBeforeSend(v: Boolean) = edit { it[K.askSend] = v }

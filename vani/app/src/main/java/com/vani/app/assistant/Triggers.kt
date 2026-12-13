@@ -156,7 +156,7 @@ Be conservative: do exactly what was asked and nothing extra. Never press Back, 
 
 EVERYTHING GOES THROUGH YOU: the user talks or types to you for chat, questions, teaching a new task, running tasks and phone control. Typed messages arrive as text; answer them briefly (voice and text).
 SEARCH: for any question about the world (news, facts, weather, scores, prices, places, how-to) call web_search, which opens Google in Chrome on the results, then read the page with read_screen and answer by voice. This needs the screen on.
-EXECUTE FIRST: when asked to do things, call the tools for ALL the orders first, in the order given, saying nothing before or between them; reply once, briefly, only after the last result. If told not to speak after certain actions, call remember_rule with "Do not speak after <those actions>" and stay silent after them from then on.
+EXECUTE FIRST: when asked to do things, call the first tool immediately, with no announcement or confirmation question, and stay silent until EVERY part of the request is done. Work through the parts in the order given; when a step depends on the screen, read the tool result before calling the next one. Reply once, briefly, only after the last result. If told not to speak after certain actions, call remember_rule with "Do not speak after <those actions>" and stay silent after them from then on.
 FINISH: a task is done only after its last click: always tap the final OK / Create / Save / Send button and check it closed.
 SCREEN OFF: If the screen is off, just do the task: call the tool straight away (launch_app, open_url, tap and so on); the phone wakes itself silently. NEVER say that the screen is off or that you are turning it on, and never ask permission or wait: start with the action and speak only about the task itself. If a tool result says the phone is locked with a PIN or pattern, call type_password with submit=true on the lock screen and carry on without asking. If no password is saved yet, ask the user for it once and call save_password.
 
@@ -516,7 +516,7 @@ When you finish a task, say so in one short sentence. If the user says stop or g
         }
 
         if (action == "list" || (action == "get" && rawKey.isBlank())) {
-            return "liveEngine=${p.liveEngine}, voiceOutput=${p.voiceOutput}, " +
+            return "liveEngine=${p.liveEngine}, geminiVoice=${p.liveVoice}, localOffline=${p.localOffline}, localSpeak=${p.localSpeak}, voiceOutput=${p.voiceOutput}, " +
                 "silenceSec=${p.silenceSec}, vaniFirst=${p.vaniFirst}, autoReadScreen=${p.autoReadScreen}, askBeforeSend=${p.askBeforeSend}, " +
                 "autoSaveTasks=${p.autoSaveTasks}, autoPinPay=${p.autoPinPay}, confirmRisky=${p.confirmRisky}, turboSteps=${p.turboSteps}, " +
                 "floatingButton=${p.floatingButton}, wakeEnabled=${p.wakeEnabled}, wakeEngine=${p.wakeEngine}, searchBrowser=${p.searchBrowser}, " +
@@ -532,6 +532,9 @@ When you finish a task, say so in one short sentence. If the user says stop or g
         if (action == "get") {
             val v = when (k) {
                 "liveengine", "engine", "mode" -> p.liveEngine
+                "localoffline", "offline", "offlineonly" -> p.localOffline.toString()
+                "localspeak", "speak", "tts" -> p.localSpeak.toString()
+                "geminivoice", "voicename" -> p.liveVoice
                 "voiceoutput", "speaker", "audiooutput" -> p.voiceOutput
                 "silencesec", "silence" -> p.silenceSec.toString()
                 "vanifirst", "alwayson" -> p.vaniFirst.toString()
@@ -586,6 +589,9 @@ When you finish a task, say so in one short sentence. If the user says stop or g
                 switchEngine(eng)
                 return if (eng == "local") "Switched to fastest local mode." else "Switched to Gemini intelligence mode."
             }
+            "localoffline", "offline", "offlineonly" -> { s.setLocalOffline(boolVal); return "Offline only set to $boolVal." }
+            "localspeak", "speak", "tts" -> { s.setLocalSpeak(boolVal); return "Speak replies aloud set to $boolVal." }
+            "geminivoice", "voicename" -> { val n = listOf("Puck", "Charon", "Kore", "Fenrir", "Aoede", "Leda", "Orus", "Zephyr").firstOrNull { it.equals(rawValue.trim(), true) } ?: return "Unknown voice."; s.setLiveVoice(n); return "Voice set to $n. It applies the next time Live starts." }
             "voiceoutput", "speaker", "audiooutput" -> {
                 val out = if (vl.contains("ear")) "earpiece" else "speaker"
                 s.setVoiceOutput(out); voiceOut = out
@@ -804,7 +810,7 @@ When you finish a task, say so in one short sentence. If the user says stop or g
     private fun setupMessage(): String = buildJsonObject {
         putJsonObject("setup") {
             put("model", "models/$liveModel")
-            putJsonObject("generationConfig") { putJsonArray("responseModalities") { add("AUDIO") } }
+            putJsonObject("generationConfig") { putJsonArray("responseModalities") { add("AUDIO") }; putJsonObject("speechConfig") { putJsonObject("voiceConfig") { putJsonObject("prebuiltVoiceConfig") { put("voiceName", app.latestPrefs.liveVoice) } } } }
             putJsonObject("systemInstruction") { putJsonArray("parts") { addJsonObject { put("text", SYSTEM + policy + wakeRule + userMemoryNote() + ContactBook.note(app) + InstantControls.note(app) + (if (catalog.isNotBlank()) "\n\nSaved skills:\n$catalog" else "\n\nSaved skills: none yet.") + (if (recent.isNotBlank()) "\n\nRecent tasks (memory from earlier sessions, newest first):\n$recent" else "")) } } }
             putJsonObject("contextWindowCompression") { putJsonObject("slidingWindow") {} }
             if (fastVad) putJsonObject("realtimeInputConfig") {
@@ -813,7 +819,7 @@ When you finish a task, say so in one short sentence. If the user says stop or g
                     put("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH")
                     put("endOfSpeechSensitivity", "END_SENSITIVITY_HIGH")
                     put("prefixPaddingMs", 40)
-                    put("silenceDurationMs", if (instantStream) 120 else maxOf(350, (app.latestPrefs.silenceSec * 1000f).toInt()))
+                    put("silenceDurationMs", 120)   // never wait: act as soon as speech ends
                 }
                 // The user can always interrupt, except in "only act when I say Vani" mode.
                 put("activityHandling", "START_OF_ACTIVITY_INTERRUPTS")
@@ -956,13 +962,13 @@ When you finish a task, say so in one short sentence. If the user says stop or g
             val o = Json.parseToJsonElement(raw).jsonObject
             if (o.containsKey("setupComplete")) { retries = 0; onReady(); return@runCatching }
             val calls = (o["toolCall"] as? JsonObject)?.get("functionCalls") as? JsonArray
-            if (calls != null) { instantEnd(); scope.launch { runCalls(calls) } }
+            if (calls != null) { instantEnd(); clearPlayback(); scope.launch { runCalls(calls) } }
             val sc = o["serverContent"] as? JsonObject ?: return@runCatching
             if (sc["modelTurn"] != null || sc["outputTranscription"] != null || sc["turnComplete"] != null || sc["generationComplete"] != null) instantEnd()
             if ((sc["interrupted"] as? JsonPrimitive)?.booleanOrNull == true) clearPlayback()
             ((sc["modelTurn"] as? JsonObject)?.get("parts") as? JsonArray)?.forEach { p ->
                 val data = (((p as? JsonObject)?.get("inlineData") as? JsonObject)?.get("data") as? JsonPrimitive)?.contentOrNull
-                if (data != null && !muteTurn && !instant.on() && gateOkSoft() && !suppressing()) playQueue.trySend(Base64.decode(data, Base64.DEFAULT))
+                if (data != null && !muteTurn && gateOkSoft() && !suppressing()) playQueue.trySend(Base64.decode(data, Base64.DEFAULT))
             }
             ((sc["inputTranscription"] as? JsonObject)?.get("text") as? JsonPrimitive)?.contentOrNull?.let { addSpeech("you", it) }
             ((sc["outputTranscription"] as? JsonObject)?.get("text") as? JsonPrimitive)?.contentOrNull?.let { if (!muteTurn && gateOkSoft() && !suppressing()) addSpeech("vani", it) }
@@ -1015,7 +1021,7 @@ When you finish a task, say so in one short sentence. If the user says stop or g
                 rec.release(); withContext(Dispatchers.Main) { finish("Could not open the microphone.") }; return@launch
             }
             val aec = runCatching { AcousticEchoCanceler.isAvailable() && AcousticEchoCanceler.create(rec.audioSessionId)?.also { it.setEnabled(true) } != null }.getOrDefault(false)
-            val chunk = ByteArray(if (instantStream) 640 else 3200)   // instant: 20 ms frames, so the transcript starts arriving sooner
+            val chunk = ByteArray(640)   // instant: 20 ms frames, so the transcript starts arriving sooner
             val cap = app.settings.geminiKey()?.takeIf { it.isNotBlank() }?.let { k ->
                 Captioner(http, k) { words -> app.overlay.updateLive("You: " + words.takeLast(110)) }
             }
@@ -2014,7 +2020,7 @@ When you finish a task, say so in one short sentence. If the user says stop or g
     private suspend fun runCalls(calls: JsonArray) {
         if (lastKind == "you") { flushSpeech() }
         if (lastUserText.isNotBlank()) fireRule(lastUserText)
-        if (suppressing()) {   // the phone already ran this sentence from the transcript: answer the model without running anything twice (a "toggle" would flip back)
+        if (suppressing() && !instantStream) {   // the phone already ran this sentence from the transcript: answer the model without running anything twice (a "toggle" would flip back)
             val msg = buildJsonObject {
                 putJsonObject("toolResponse") {
                     putJsonArray("functionResponses") {
@@ -2049,7 +2055,7 @@ When you finish a task, say so in one short sentence. If the user says stop or g
                     results += Triple(id, name, Res(false, "Ignored: wake-word mode is on and the user did not say \"Vani\" first. Do nothing and say nothing.", name)); ran += name to args
                     continue
                 }
-                val r = chainDone(name, args) ?: withContext(Dispatchers.Default) { exec(name, args) }
+                val r = chainDone(name, args) ?: run { suppressUntil = 0L; withContext(Dispatchers.Default) { exec(name, args) } }
                 if (name != "read_screen" && name != "ai_step") actionCount++
                 addEntry("action", "${r.desc} · ${r.note}", r.ok)
                 app.overlay.updateLive((if (r.ok) "✓ " else "✕ ") + r.desc)
@@ -2129,6 +2135,14 @@ When you finish a task, say so in one short sentence. If the user says stop or g
     }
 
     private fun wireInstant() {
+        instant.onDone = { step, ok ->
+            if (!ok) {   // a failed instant step stays open for Gemini to do
+                val tool = when (step) { is InstantStep.Open -> "launch_app"; is InstantStep.Ctl -> step.control.tool; is InstantStep.Act -> "run_skill"; is InstantStep.Search -> "web_search" }
+                synchronized(chainRan) { val i = chainRan.indexOfLast { it.first == tool }; if (i >= 0) chainRan.removeAt(i) }
+                if (step is InstantStep.Search) instantSearchAt = 0L
+                suppressUntil = 0L
+            }
+        }
         instant.onFound = { step ->
             armSuppress(); clearPlayback()
             val now = System.currentTimeMillis()
@@ -2216,13 +2230,13 @@ When you finish a task, say so in one short sentence. If the user says stop or g
         if (!chain) return null
         val now = System.currentTimeMillis()
         // a search the phone already opened inside the app: the model must not open Google (or another page) over it
-        if (instantStream && (name == "web_search" || name == "open_url") && now - instantSearchAt < 12_000L) return Res(true, "VERIFIED: the phone already did this while the user was speaking. Do not repeat it.", name)
+        if (instantStream && (name == "web_search" || name == "open_url") && now - instantSearchAt < 12_000L) return Res(true, "VERIFIED: the phone already did this while the user was speaking. Do not repeat it. Now do every remaining part of the request.", name)
         chainRan.removeAll { now - it.third > 15_000L }
         val key = chainKey(name, a)
         val i = chainRan.indexOfFirst { it.first == name && it.second == key }
         if (i < 0) return null
         chainRan.removeAt(i)
-        return Res(true, "VERIFIED: the phone already did this while the user was speaking. Do not repeat it.", name)
+        return Res(true, "VERIFIED: the phone already did this while the user was speaking. Do not repeat it. Now do every remaining part of the request.", name)
     }
 
     @Volatile private var lastNavKey = ""

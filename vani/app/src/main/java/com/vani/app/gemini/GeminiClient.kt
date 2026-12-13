@@ -253,6 +253,25 @@ class GeminiClient(private val settings: SettingsRepo) {
     }
 
 
+    /** Speech to text only: sends one short WAV clip and returns the words. [hints] lists app and contact names to spell correctly. */
+    suspend fun transcribe(model: String, wav: ByteArray, hints: String): String =
+        retrying { transcribeOnce(if (isLive(model)) "gemini-3.5-flash-lite" else model, wav, hints) }
+
+    private suspend fun transcribeOnce(model: String, wav: ByteArray, hints: String): String {
+        val prompt = "Transcribe this short voice command exactly as spoken, in the language spoken (English, Hindi, or Hinglish written in Latin letters). " +
+            "Output only the transcript, nothing else. If there is no clear speech, output nothing." +
+            (if (hints.isNotBlank()) " Names that may appear, spell them like this when they sound similar: $hints" else "")
+        val body = buildJsonObject {
+            putJsonArray("contents") { addJsonObject { put("role", "user"); putJsonArray("parts") {
+                addJsonObject { put("text", prompt) }
+                addJsonObject { putJsonObject("inlineData") { put("mimeType", "audio/wav"); put("data", Base64.encodeToString(wav, Base64.NO_WRAP)) } }
+            } } }
+            putJsonObject("generationConfig") { put("temperature", 0.0) }
+        }
+        val o = call(Request.Builder().url("$base/models/$model:generateContent").post(body.toString().toRequestBody(json)), key())
+        return extractText(o).trim()
+    }
+
     /** Chat with function calling. Tool calls are returned to the caller; nothing is saved here. */
     suspend fun chat(history: List<Pair<String, String>>, model: String, context: String): ChatReply {
         val sys = "You are Vani's assistant inside an Android app. Use the provided functions to propose creating or editing actions and settings; the user must approve each one. Whenever the user asks you to create, change or set up something, ALWAYS call a function instead of describing it in text. Plain commands such as \"message Raja hi\" are already handled by Vani without an action, but if the user explicitly asks you to create or save an action (even for messaging, calling or opening apps), call create_action as asked. If the user is only asking a question or describing an idea, answer in text. Step rules: typing text uses SET_TEXT (its target is optional); a Send button only appears after text is typed; put a WAIT of 800 after LAUNCH. Keep replies short. For web tasks never type into a browser address bar: use OPEN_URL or WEB_SEARCH. For YouTube use OPEN_URL with https://www.youtube.com/results?search_query=<words joined by +>, then WAIT 2500, then TAP the first video result. Step type must be exactly one bare word from the list, with no commas or quotes. App/action context follows as data:\n$context"
