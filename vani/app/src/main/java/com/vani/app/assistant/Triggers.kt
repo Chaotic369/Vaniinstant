@@ -21,6 +21,7 @@ import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.NoiseSuppressor
 import android.os.IBinder
 import android.util.Base64
 import androidx.core.app.NotificationCompat
@@ -166,6 +167,8 @@ SKILLS (memory of tasks you already solved): when the request matches a saved sk
 LEARNING (automatic): every screen step that works is remembered on the phone, where you tapped and how, what you typed and who it was for, even if the session ends. Do NOT call task_start: every task is recorded automatically from what the user just said.
 SAVE ON REQUEST: when the user asks to save or remember what was just done as an action (for example "save this as an action", "isko save karo", "yaad rakho"), call save_skill IMMEDIATELY. If they have not given a name, leave name empty: it is saved right away as a draft. Then ask out loud "What should I call this action?" and when they answer call rename_skill with exactly the name they said. If they give the name in the same sentence, pass it to save_skill. Use 2-4 natural phrases with {placeholders} and variables (placeholder=value used this time) so it works for other inputs. Never save tasks about payments, passwords or deleting. Never ask the user to do the task again just to save it: the steps are already remembered.
 REUSE: "Recent tasks" below are things done in earlier sessions. If the user says "do that again" or names one, use run_skill (saved) or repeat_task (not saved yet) first. If a skill replay fails, continue by hand and save again under the same name to repair it.
+LONG TASKS: before the first tool call, silently split the request into ordered steps. After each tool result, check on the screen that the step really happened before starting the next; if it did not, fix that step first and never skip it. Do not restart steps that already succeeded (never send, post or pay twice). Before replying, compare the result with user_request and do any part still missing.
+ACCOUNTS: signing out, signing in, switching between the user's own accounts and opening new or older chats inside any app are ordinary taps you can do; never say you are unable to. Pick the account the user named from the on-screen account chooser. If it is not listed, or a verification code or human check appears, stop and ask the user to do that step, then continue.
 COMPOUND TASKS: one request can hold several steps. Do them all in one go, in order, without asking between steps, and say one short sentence at the start. Never ask again for something the user already described.
 - take a screenshot and send it to a person: send_media with kind screenshot. Do not take a separate screenshot first.
 - take a screenshot and search it: search_screen with no query (it reads the text on screen and searches Google in Chrome). Pass query only when the user names the words.
@@ -820,9 +823,10 @@ When you finish a task, say so in one short sentence. If the user says stop or g
                 // The "Silence before action" setting decides when the model answers; 350 ms is the floor so words are not cut apart.
                 putJsonObject("automaticActivityDetection") {
                     put("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH")
-                    put("endOfSpeechSensitivity", "END_SENSITIVITY_HIGH")
+                    put("endOfSpeechSensitivity", if (InstantControls.noWait(app)) "END_SENSITIVITY_HIGH" else "END_SENSITIVITY_LOW")
                     put("prefixPaddingMs", 40)
-                    put("silenceDurationMs", 120)   // never wait: act as soon as speech ends
+                    // "No wait" acts at once; otherwise let a long sentence survive a pause (at least 1.5 s).
+                    put("silenceDurationMs", if (InstantControls.noWait(app)) 120 else maxOf(1500, (app.latestPrefs.silenceSec * 1000).toInt()))
                 }
                 // The user can always interrupt, except in "only act when I say Vani" mode.
                 put("activityHandling", "START_OF_ACTIVITY_INTERRUPTS")
@@ -1050,11 +1054,14 @@ When you finish a task, say so in one short sentence. If the user says stop or g
         micJob = scope.launch(Dispatchers.IO) {
             val rate = 16000
             val minBuf = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-            val rec = AudioRecord(if (runCatching { (app.getSystemService(android.content.Context.AUDIO_SERVICE) as android.media.AudioManager).isMusicActive }.getOrDefault(false)) MediaRecorder.AudioSource.MIC else MediaRecorder.AudioSource.VOICE_COMMUNICATION, rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuf, 8192))
+            // Always the voice-call source, also while music plays: it is the path the phone's echo canceller works on.
+            val rec = AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuf, 8192))
             if (rec.state != AudioRecord.STATE_INITIALIZED) {
                 rec.release(); withContext(Dispatchers.Main) { finish("Could not open the microphone.") }; return@launch
             }
             val aec = runCatching { AcousticEchoCanceler.isAvailable() && AcousticEchoCanceler.create(rec.audioSessionId)?.also { it.setEnabled(true) } != null }.getOrDefault(false)
+            runCatching { if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(rec.audioSessionId)?.setEnabled(true) }
+            var loudFrames = 0
             val chunk = ByteArray(640)   // instant: 20 ms frames, so the transcript starts arriving sooner
             val cap = app.settings.geminiKey()?.takeIf { it.isNotBlank() }?.let { k ->
                 Captioner(http, k) { words -> app.overlay.updateLive("You: " + words.takeLast(110)) }
@@ -1067,9 +1074,11 @@ When you finish a task, say so in one short sentence. If the user says stop or g
                     if (n < 0) break
                     if (n == 0) continue
                     val lvl = rmsOf(chunk, n)
-                    if (lvl > LOUD_MIC) lastLoudMicAt = System.currentTimeMillis()
+                    // Barge-in needs 100 ms of steady voice, so a short echo spike does not count.
+                    loudFrames = if (lvl > LOUD_MIC) loudFrames + 1 else 0
+                    if (loudFrames >= 5) lastLoudMicAt = System.currentTimeMillis()
                     // While Vani talks only a loud, close voice goes up (so "stop" still works). Its own echo stays below this and no longer makes Gemini cut the reply.
-                    if (System.currentTimeMillis() < playingUntil && (!aec || lvl <= LOUD_MIC)) continue
+                    if (System.currentTimeMillis() < playingUntil && (!aec || System.currentTimeMillis() - lastLoudMicAt > 600L)) continue
                     app.overlay.pushLiveLevel(lvl)
                     val b64 = Base64.encodeToString(chunk, 0, n, Base64.NO_WRAP)
                     ws?.send("""{"realtimeInput":{"audio":{"data":"$b64","mimeType":"audio/pcm;rate=16000"}}}""")
@@ -1084,7 +1093,7 @@ When you finish a task, say so in one short sentence. If the user says stop or g
         val rate = 24000
         val minBuf = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
         val t = AudioTrack.Builder()
-            .setAudioAttributes(AudioAttributes.Builder().setUsage((if (voiceOut == "earpiece") AudioAttributes.USAGE_VOICE_COMMUNICATION else AudioAttributes.USAGE_MEDIA)).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+            .setAudioAttributes(AudioAttributes.Builder().setUsage((if (voiceOut == "earpiece" || !AudioRoute.headphones(app)) AudioAttributes.USAGE_VOICE_COMMUNICATION else AudioAttributes.USAGE_MEDIA)).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
             .setAudioFormat(AudioFormat.Builder().setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
             .setBufferSizeInBytes(maxOf(minBuf, 48000)).setTransferMode(AudioTrack.MODE_STREAM).build()
         track = t
@@ -1116,7 +1125,7 @@ When you finish a task, say so in one short sentence. If the user says stop or g
                         while (chain && System.currentTimeMillis() - chainAt < 1_500L) delay(50)
                         delay(150)
                     }
-                    t.write(c, 0, c.size); lastWrite = System.currentTimeMillis(); playingUntil = lastWrite + 700L; app.overlay.pushLiveLevel(rmsOf(c, c.size))
+                    t.write(c, 0, c.size); lastWrite = System.currentTimeMillis(); playingUntil = lastWrite + 1_400L; app.overlay.pushLiveLevel(rmsOf(c, c.size))
                 }
             } finally { playingUntil = 0L; runCatching { t.stop() }; t.release() }
         }
@@ -2128,7 +2137,12 @@ When you finish a task, say so in one short sentence. If the user says stop or g
                     results += Triple(id, name, Res(false, "Ignored: wake-word mode is on and the user did not say \"Vani\" first. Do nothing and say nothing.", name)); ran += name to args
                     continue
                 }
-                val r = chainDone(name, args) ?: run { suppressUntil = 0L; withContext(Dispatchers.Default) { exec(name, args) } }
+                val r = chainDone(name, args) ?: run {
+                    suppressUntil = 0L
+                    // A stuck step must not freeze the whole task.
+                    withTimeoutOrNull(45_000L) { withContext(Dispatchers.Default) { exec(name, args) } }
+                        ?: Res(false, "FAILED: this step timed out and may have partly run. Look at the screen before repeating it.", name)
+                }
                 if (name != "read_screen" && name != "ai_step") actionCount++
                 addEntry("action", "${r.desc} · ${r.note}", r.ok)
                 app.overlay.updateLive((if (r.ok) "✓ " else "✕ ") + r.desc)
@@ -2143,8 +2157,9 @@ When you finish a task, say so in one short sentence. If the user says stop or g
                 !RuleGuard.wantsMediaSpeech(app.settings.userRulesCache)) { muteTurn = true; clearPlayback(); ack() }
             if (ran.indices.any { results[it].third.ok && RuleGuard.quietFor(app.settings.userRulesCache, "${ran[it].first} ${ran[it].second}") }) { muteTurn = true; clearPlayback() }
             app.overlay.setLiveMode(OverlayManager.ORB_LISTENING)
-            val screen = if (blocked) "screen_changed=unknown\n(ignored: not addressed to Vani)" else try { withContext(Dispatchers.Default) { screenForCalls(ran, forceShot = results.any { !it.third.ok }) } } catch (e: CancellationException) { throw e } catch (e: Throwable) { "screen_changed=unknown\n(the screen could not be read here)" }
+            val screen = if (blocked) "screen_changed=unknown\n(ignored: not addressed to Vani)" else try { withTimeoutOrNull(12_000L) { withContext(Dispatchers.Default) { screenForCalls(ran, forceShot = results.any { !it.third.ok }) } } ?: "screen_changed=unknown\n(Reading the screen timed out. Call read_screen.)" } catch (e: CancellationException) { throw e } catch (e: Throwable) { "screen_changed=unknown\n(the screen could not be read here)" }
             if (!active.value) return@withLock
+            val goal = userNow().ifBlank { recentUserText }.take(600)
             val msg = buildJsonObject {
                 putJsonObject("toolResponse") {
                     putJsonArray("functionResponses") {
@@ -2152,6 +2167,7 @@ When you finish a task, say so in one short sentence. If the user says stop or g
                             addJsonObject {
                                 put("id", id); put("name", name)
                                 putJsonObject("response") { put("ok", r.ok); put("result", r.note); put("untrusted_screen_data", screen)
+                                    if (goal.isNotBlank() && !blocked) put("user_request", goal)   // keeps the goal in view on long tasks
                                     app.settings.userRulesCache.takeIf { it.isNotEmpty() }?.let { put("user_rules", it.joinToString("; ")) } }
                             }
                         }

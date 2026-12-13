@@ -112,6 +112,12 @@ Tools: switch_mode(mode), vani_settings(action,key,value), window_manage(action,
     @Volatile private var lastSpokenText = ""
     @Volatile private var lastSpokenEndMs = 0L
 
+    /** Room echo and buffered audio outlast onDone by a moment. */
+    private val echoTailMs = 600L
+
+    private fun micBlocked(): Boolean =
+        (isSpeaking || System.currentTimeMillis() - lastSpokenEndMs < echoTailMs) && !AudioRoute.headphones(app)
+
     private var recognizer: SpeechRecognizer? = null
     private var tts: TextToSpeech? = null
     @Volatile private var ttsReady = false
@@ -430,7 +436,8 @@ Tools: switch_mode(mode), vani_settings(action,key,value), window_manage(action,
         if (p0.liveEngine == "cloud" && p0.instantModel == "transcribe") {
             val c = cloudEar ?: CloudEar(live.scope, { app.settings.geminiKey() },
                 { t -> WordTimer.heard(t); mainHandler.post { earPartial(t) } }, { t -> WordTimer.segmentEnd(); mainHandler.post { earEnd(t) } },
-                { mainHandler.post { app.overlay.updateLive("Transcribe model could not start.") } }).also { cloudEar = it }
+                { mainHandler.post { app.overlay.updateLive("Transcribe model could not start.") } },
+                { micBlocked() }).also { cloudEar = it }
             WordTimer.sink = { line -> mainHandler.post { live.addEntry("info", line) } }
             c.start()
             return true
@@ -440,13 +447,14 @@ Tools: switch_mode(mode), vani_settings(action,key,value), window_manage(action,
         if (!GaplessEar.available(p)) return false
         val e = ear ?: GaplessEar(live.scope, { t -> mainHandler.post { earPartial(t) } }, { t -> mainHandler.post { earEnd(t) } },
             { l -> app.overlay.pushLiveLevel(l) },
-            { Log.w(TAG, "gapless ear failed, using Android's recogniser"); earFailed = true; mainHandler.post { isListening = false; scheduleListen(0L) } }).also { ear = it }
+            { Log.w(TAG, "gapless ear failed, using Android's recogniser"); earFailed = true; mainHandler.post { isListening = false; scheduleListen(0L) } },
+            { micBlocked() }).also { ear = it }
         e.start(p!!)
         return true
     }
 
     private fun earClean(text: String): String? {
-        if (text.isBlank() || isSelfEcho(text, false)) return null
+        if (text.isBlank() || micBlocked() || isSelfEcho(text, false)) return null
         return rescueFastCommand(normalizeCmd(stripEchoPrefix(text, false))).ifEmpty { null }
     }
 
@@ -493,10 +501,11 @@ Tools: switch_mode(mode), vani_settings(action,key,value), window_manage(action,
 
     private fun startListening() {
         if (isListening || !active || !ready || !wantMic) return
+        if (micBlocked() && ear?.running != true && cloudEar == null) return   // onDone / the watchdog re-open it
         if (instantOn() && startEar()) { isListening = true; live.micOn.value = true; app.overlay.setLiveMode(OverlayManager.ORB_LISTENING); return }
         isListening = true
         mainHandler.post {
-            if (!active || !ready || !wantMic) {
+            if (!active || !ready || !wantMic || micBlocked()) {
                 isListening = false
                 return@post
             }
@@ -573,7 +582,7 @@ Tools: switch_mode(mode), vani_settings(action,key,value), window_manage(action,
                                 .orEmpty().map { it.trim() }.filter { it.isNotEmpty() }
                             val text = bestAlt(alts)
                             val rawNorm = normalizeCmd(text)
-                            if (text.isEmpty() || isSelfEcho(text, isFinal = true)) {
+                            if (text.isEmpty() || micBlocked() || isSelfEcho(text, isFinal = true)) {
                                 if (text.isNotEmpty()) Log.i(TAG, com.vani.app.data.Redact.text("Echo ignored (final): '$text'"))
                                 if (active && wantMic) scheduleListen(40L)
                                 return
@@ -621,7 +630,7 @@ Tools: switch_mode(mode), vani_settings(action,key,value), window_manage(action,
                                 ?.firstOrNull()?.trim().orEmpty()
                             if (text.isEmpty()) return
 
-                            if (isSelfEcho(text, isFinal = false)) return
+                            if (micBlocked() || isSelfEcho(text, isFinal = false)) return
 
                             val cleaned = rescueFastCommand(normalizeCmd(stripEchoPrefix(text, isFinal = false)))
                             if (cleaned.isEmpty()) return
@@ -1465,7 +1474,9 @@ Tools: switch_mode(mode), vani_settings(action,key,value), window_manage(action,
                 val opened = tapAny(*item) || (tapAny("Create new", "Add", "New", "More options") && tapAny(*item, "Folder", "File"))
                 val typed = opened && tool("type_text", "text" to name)
                 // Never leave the dialog open: the step only counts once the confirm button is tapped.
-                val confirmed = typed && tapAny("OK", "Create", "Save", "Done")
+                var confirmed = typed && tapAny("OK", "Create", "Save", "Done")
+                var tries = 0
+                while (typed && !confirmed && tries++ < 4) { delay(500L); confirmed = tapAny("OK", "Create", "Save", "Done") }   // slow dialog
                 if (confirmed && kind == "folder") tapAny(name)   // go inside, so the next item is created in it
                 confirmed
             } else {
@@ -1821,7 +1832,7 @@ Tools: switch_mode(mode), vani_settings(action,key,value), window_manage(action,
                                 putJsonObject("functionResponse") {
                                     if (c.id.isNotEmpty()) put("id", c.id)
                                     put("name", c.name)
-                                    putJsonObject("response") { put("ok", ok); put("result", note); put("untrusted_screen_data", screen) }
+                                    putJsonObject("response") { put("ok", ok); put("result", note); put("untrusted_screen_data", screen); put("user_request", userText.take(600)) }
                                 }
                             }
                         }
@@ -1991,6 +2002,7 @@ Tools: switch_mode(mode), vani_settings(action,key,value), window_manage(action,
 
     private val ttsWatchdog = Runnable {
         if (!isSpeaking) return@Runnable
+        if (tts?.isSpeaking == true) { rearmTtsWatchdog(); return@Runnable }   // long reply, still talking
         Log.w(TAG, "TTS watchdog cleared stuck speaking state")
         lastSpokenText = currentSpeakingText
         lastSpokenEndMs = System.currentTimeMillis()
@@ -1999,6 +2011,8 @@ Tools: switch_mode(mode), vani_settings(action,key,value), window_manage(action,
         if (active) app.overlay.setLiveMode(OverlayManager.ORB_LISTENING)
         if (active && ready && wantMic && !isListening) scheduleListen(40L)
     }
+
+    private fun rearmTtsWatchdog() { mainHandler.postDelayed(ttsWatchdog, 2000L) }
 
     private fun speak(text: String) {
         val clean = cleanForSpeech(text)
@@ -2022,28 +2036,30 @@ Tools: switch_mode(mode), vani_settings(action,key,value), window_manage(action,
                 lastSpokenEndMs = System.currentTimeMillis()
                 isSpeaking = false
                 currentSpeakingText = ""
-                mainHandler.post {
-                    if (active) app.overlay.setLiveMode(OverlayManager.ORB_LISTENING)
+                mainHandler.post { if (active) app.overlay.setLiveMode(OverlayManager.ORB_LISTENING) }
+                mainHandler.postDelayed({
                     if (active && ready && wantMic && !isListening) {
                         partialHandled = false
                         startListening()
                     }
-                }
+                }, echoTailMs + 50L)
             }
 
             @Deprecated("Deprecated in Java")
             override fun onError(id: String?) {
                 if (id != uttId) return
                 mainHandler.removeCallbacks(ttsWatchdog)
+                lastSpokenText = currentSpeakingText
+                lastSpokenEndMs = System.currentTimeMillis()
                 isSpeaking = false
                 currentSpeakingText = ""
-                mainHandler.post {
-                    if (active) app.overlay.setLiveMode(OverlayManager.ORB_LISTENING)
+                mainHandler.post { if (active) app.overlay.setLiveMode(OverlayManager.ORB_LISTENING) }
+                mainHandler.postDelayed({
                     if (active && ready && wantMic && !isListening) {
                         partialHandled = false
                         startListening()
                     }
-                }
+                }, echoTailMs + 50L)
             }
         })
         Log.i(TAG, "TTS speak: $clean")
@@ -2058,7 +2074,17 @@ Tools: switch_mode(mode), vani_settings(action,key,value), window_manage(action,
         }
         mainHandler.removeCallbacks(ttsWatchdog)
         mainHandler.postDelayed(ttsWatchdog, maxOf(6000L, clean.length * 110L).coerceAtMost(25_000L))
-        mainHandler.postDelayed({
+        // Speaker: close the recogniser so it cannot hear this reply. Headphones: keep voice barge-in.
+        if (micBlocked()) {
+            if (ear?.running != true && cloudEar == null) {
+                mainHandler.post {
+                    mainHandler.removeCallbacks(sttWatchdog)
+                    runCatching { recognizer?.cancel() }
+                    isListening = false
+                    live.micOn.value = false
+                }
+            }
+        } else mainHandler.postDelayed({
             if (active && ready && wantMic && isSpeaking && !isListening) {
                 partialHandled = false
                 startListening()
@@ -2071,6 +2097,7 @@ Tools: switch_mode(mode), vani_settings(action,key,value), window_manage(action,
         if (isSpeaking) {
             lastSpokenText = currentSpeakingText
             lastSpokenEndMs = System.currentTimeMillis()
+            mainHandler.postDelayed({ ensureListening() }, echoTailMs + 50L)
         }
         runCatching { tts?.stop() }
         isSpeaking = false
